@@ -1329,6 +1329,71 @@
 (function () {
   "use strict";
 
+  // ---------- Modalità di emergenza ----------
+  // Segnalato da un giocatore su iPhone: Safari mostrava «Si è verificato ripetutamente un errore» e il
+  // gioco non si apriva più (la pagina si bloccava a ogni avvio, di solito per un salvataggio enorme o
+  // per la memoria del telefono). Ogni avvio incrementa un contatore che si azzera solo dopo qualche
+  // secondo di gioco riuscito: dopo due avvii falliti di fila (o aprendo il sito con ?safe=1) il gioco non
+  // parte e compare una pagina leggera da cui scaricare i salvataggi, riprovare senza animazioni o
+  // ripartire su uno slot vuoto, senza perdere nulla.
+  var BOOT_FAIL_KEY = "politisit_boot_fail";
+  var bootFails = 0;
+  try { bootFails = +(localStorage.getItem(BOOT_FAIL_KEY) || 0); } catch (e) {}
+  if (/[?&]safe=1/.test(location.search) || bootFails >= 2) {
+    var renderSafeMode = function () {
+      var BASE = "politisit_founder_save_v2", slots = [];
+      for (var n = 1; n <= 5; n++) {
+        var key = n === 1 ? BASE : BASE + "_slot" + n, raw = null;
+        try { raw = localStorage.getItem(key); } catch (e) {}
+        if (!raw) continue;
+        var name = "Partita", turn = "?";
+        try { var j = JSON.parse(raw); name = (j.player && j.player.name) || (j.career && j.career.name) || name; turn = j.turn; } catch (e) { name = "Partita (file danneggiato)"; }
+        slots.push({ n: n, key: key, name: name, turn: turn, kb: Math.round(raw.length / 1024) });
+      }
+      var css = "font-family:system-ui,-apple-system,sans-serif;background:#0f1220;color:#eef;min-height:100vh;margin:0;padding:24px 18px;box-sizing:border-box;line-height:1.45";
+      var btn = "display:block;width:100%;margin:10px 0;padding:14px 16px;border-radius:14px;border:1px solid #5a6;background:#1c2340;color:#fff;font-size:16px;font-weight:700;text-align:left";
+      var h = '<div style="max-width:560px;margin:0 auto"><h1 style="font-size:22px;margin:0 0 8px">Politis-IT · modalità di emergenza</h1>' +
+        '<p>Il gioco non è riuscito ad aprirsi per due volte di fila su questo dispositivo, quindi lo apriamo in versione leggera. <b>Le tue partite non sono state toccate.</b></p>' +
+        '<p>Per prima cosa scarica il salvataggio: è un file che puoi tenere al sicuro e reimportare, anche su un altro dispositivo, con «Importa partita». Se il problema continua, mandacelo a politisitgioco@gmail.com e lo controlliamo.</p>';
+      if (!slots.length) h += '<p><i>Nessuna partita salvata su questo dispositivo.</i></p>';
+      slots.forEach(function (sl) { h += '<button type="button" style="' + btn + '" data-safe-dl="' + sl.n + '">⬇️ Scarica: ' + String(sl.name).replace(/</g, "&lt;") + " · settimana " + sl.turn + " (slot " + sl.n + ", " + sl.kb + " KB)</button>"; });
+      h += '<hr style="border:0;border-top:1px solid #334;margin:18px 0">' +
+        '<button type="button" style="' + btn + '" data-safe-act="retry">🔄 Riprova ad aprire il gioco</button>' +
+        '<button type="button" style="' + btn + '" data-safe-act="nofx">✨ Riprova senza animazioni (consigliato su iPhone)</button>' +
+        '<button type="button" style="' + btn + ';border-color:#a55" data-safe-act="fresh">🆕 Inizia una nuova partita su uno slot vuoto (le partite salvate restano)</button></div>';
+      document.body.innerHTML = '<div style="' + css + '">' + h + "</div>";
+      document.body.addEventListener("click", function (e) {
+        var t = e.target.closest && e.target.closest("[data-safe-dl],[data-safe-act]"); if (!t) return;
+        if (t.hasAttribute("data-safe-dl")) {
+          var sl = slots.filter(function (x) { return String(x.n) === t.getAttribute("data-safe-dl"); })[0]; if (!sl) return;
+          try {
+            var blob = new Blob([localStorage.getItem(sl.key)], { type: "application/json" });
+            var url = URL.createObjectURL(blob), a = document.createElement("a");
+            a.href = url; a.download = "politis-it-salvataggio-slot" + sl.n + "-settimana" + sl.turn + ".json"; document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+          } catch (err) { alert("Download non riuscito: " + err.message); }
+          return;
+        }
+        var act = t.getAttribute("data-safe-act");
+        try {
+          localStorage.setItem(BOOT_FAIL_KEY, "0");
+          if (act === "nofx") localStorage.setItem("politisit_fx", "0");
+          if (act === "fresh") {
+            var free = null; for (var k = 1; k <= 5; k++) { if (!slots.some(function (x) { return x.n === k; })) { free = k; break; } }
+            if (free === null) { alert("Tutti e 5 gli slot sono occupati: scarica prima una partita, poi potrai liberarne uno dal gioco."); return; }
+            localStorage.setItem("politisit_active_slot", String(free));
+          }
+        } catch (err) {}
+        location.href = location.pathname;
+      });
+    };
+    if (document.body) renderSafeMode(); else document.addEventListener("DOMContentLoaded", renderSafeMode);
+    return;
+  }
+  try { localStorage.setItem(BOOT_FAIL_KEY, String(bootFails + 1)); } catch (e) {}
+  // l'avvio è riuscito solo se il gioco resta in piedi qualche secondo: allora il contatore si azzera
+  setTimeout(function () { try { localStorage.setItem(BOOT_FAIL_KEY, "0"); } catch (e) {} }, 8000);
+
   // Partiti reali del panorama politico italiano (ottobre 2026), con famiglia ideologica, corrente
   // specifica e leader/segretario attuale, verificati tramite ricerca. "coalition" resta un flag
   // binario semplice usato solo per un piccolo bonus/malus nel calcolo dei seggi (governo/opposizione);
@@ -50721,6 +50786,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "1 dicembre 2026", m: "tutte", t: "Modalità di emergenza se il gioco non si apre", x: "Segnalato da un giocatore su iPhone: Safari mostrava «Si è verificato ripetutamente un errore» e il gioco non si apriva più. Ora, se il gioco non riesce ad aprirsi per due volte di fila, parte una versione leggera da cui puoi scaricare i tuoi salvataggi (per tenerli al sicuro o reimportarli altrove), riprovare, riprovare senza animazioni o iniziare una nuova partita su uno slot vuoto senza perdere quelle salvate. Puoi aprirla anche a mano aggiungendo ?safe=1 all'indirizzo del sito." },
     { d: "28 novembre 2026", m: "partito", t: "Partiti regionalisti: percentuali realistiche", x: "Un partito indipendentista di una sola regione non può più prendere l'8% su scala nazionale: in Sardegna, per esempio, vive meno del 3% degli italiani. Ora il tetto dei sondaggi nazionali dipende dagli abitanti delle regioni che hai scelto. È il voto massimo realistico lì (circa il 60%) riportato su tutta Italia: con la sola Sardegna circa l'1,6%, con il Veneto circa il 5%, con cinque grandi regioni del Nord oltre il 20%. Avvicinandosi al tetto, la crescita rallenta. Nelle tue regioni, invece, conta il tuo voto locale: è quello che decide le elezioni regionali e il referendum, che puoi chiedere quando arrivi al 35% dei voti nelle tue regioni (oppure governandone una), al posto del vecchio 20% nazionale. E come per le liste delle minoranze linguistiche, alle politiche entri in Parlamento anche sotto la soglia nazionale del 3%, se superi il 20% nelle tue regioni. Anche i partiti autonomisti della CPU restano entro il 4,5% nazionale (la Lega fa eccezione: raccoglie tutto il Nord)." },
     { d: "23 novembre 2026", m: "partito", t: "Presidente di Regione: il bilancio della Regione", x: "Chiesto da un giocatore: da Presidente di Regione le casse non avevano entrate regolari e, in debito, non c'era modo di fare cassa. Ora nella scheda della Regione c'è il «Bilancio della Regione»: ogni settimana entrano i trasferimenti dello Stato, l'addizionale regionale IRPEF (da 1,23% a 3,33%) e l'IRAP (da 2,9% a 4,82%), ed esce la spesa per sanità e servizi (tagli severi, ridotta, normale o espansiva), più le rate dei mutui. Alzare le tasse o tagliare la spesa fa cassa ma costa gradimento (e i tagli peggiorano la sanità); con l'IRAP troppo alta le imprese assumono meno. Per fare cassa subito ci sono: il mutuo con Cassa Depositi e Prestiti (da restituire in due anni), l'anticipo di cassa da Roma (più facile se sei in sintonia con il Governo), il programma per i fondi europei (risposta da Bruxelles dopo 8 settimane), la vendita di immobili della Regione e il piano contro l'evasione. Quando la cassa torna in attivo, una parte ripaga il debito da sola." },
     { d: "23 novembre 2026", m: "partito", t: "Voti sulle leggi: chi ha votato cosa e perché", x: "Chiesto da un giocatore: ora il Consiglio Regionale ha una composizione vera (50 consiglieri, con il premio di maggioranza alla coalizione del Presidente) e, quando una tua legge regionale va al voto, vedi come ha votato ogni gruppo (sì, no, astenuti, quanti dissidenti) e perché è passata o è stata respinta: per esempio chi in maggioranza si è sfilato, l'opposizione compatta contro, o i franchi tiratori. Anche le leggi nazionali, oltre allo scrutinio partito per partito, ora spiegano perché sono passate o cadute." },
