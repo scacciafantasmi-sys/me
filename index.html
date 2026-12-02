@@ -50793,6 +50793,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "3 dicembre 2026", m: "partito", t: "L'elezione del Presidente arriva sempre", x: "Corretto un problema segnalato da più giocatori: finito il mandato del Presidente della Repubblica, il contatore restava a 0 settimane e l'elezione non arrivava mai. Il controllo era l'ultimo della settimana e, in una partita piena di eventi (consultazioni, crisi di governo, scene in Aula, trattative), c'era sempre qualcosa che passava prima. Ora, quando il mandato scade, l'elezione passa davanti a tutto. Slitta di una settimana solo se è in corso un voto o lo spoglio di un'altra elezione. Vale anche per le presidenziali dirette e il ballottaggio, se hai introdotto il presidenzialismo. Nei salvataggi già fermi a 0 settimane, l'elezione arriva alla prossima settimana giocata." },
     { d: "2 dicembre 2026", m: "partito", t: "Il Quirinale si conquista con i numeri", x: "Chiesto da un giocatore: l'elezione del Presidente della Repubblica ora si gioca davvero. Tre settimane prima si apre la corsa al Colle: puoi blindare la maggioranza su un nome comune, aprire all'opposizione per un Presidente di tutti o tenere le carte coperte. Poi votano i grandi elettori veri (deputati, senatori e 58 delegati delle Regioni), partito per partito e scrutinio dopo scrutinio come prevede la Costituzione: nei primi tre servono i due terzi, dal quarto basta la maggioranza assoluta. Se hai i numeri, decidi tu; se no, servono accordi, e dal quarto scrutinio i gruppi convergono sui nomi che possono vincere. Alla fine vedi tutti gli scrutini, voto per voto. Da Presidente del Consiglio, con almeno 50 anni come vuole l'articolo 84, puoi anche candidarti tu." },
     { d: "2 dicembre 2026", m: "partito", t: "Voti in Aula: numeri coerenti", x: "Segnalato da un giocatore: prima del voto si leggeva un conteggio (per esempio 224 contro 186) e a voto finito tutt'altro (356 contro 44). I tabellini generici erano casuali; ora partono dai seggi veri della Camera, maggioranza contro opposizione. E il voto di fiducia annuncia, sulla carta, gli stessi numeri (sì, no e astenuti in entrambe le Camere) che poi escono dal voto." },
     { d: "2 dicembre 2026", m: "partito", t: "Vertici: chi rappresenta l'Italia", x: "Chiesto da un giocatore: da Presidente del Consiglio, prima di ogni vertice internazionale scegli chi guida la delegazione. Se vai tu porti il peso pieno della linea e guadagni visibilità. Il Ministro degli Esteri tratta con meno peso, ma resti a Roma a governare. All'Assemblea dell'ONU, al G20 e alla COP puoi chiedere al Presidente della Repubblica di rappresentare l'Italia: più prestigio per il Paese, nessun merito al partito. La settimana del vertice decidi la linea." },
@@ -58825,6 +58826,51 @@
     state.estDelegation = { key: due.year + due.s.id, who: choice.estDelegate };
     state.estSummitPending = due;
   }
+
+
+  // ---------- Elezione del Capo dello Stato: mai più ferma a «0 settimane» ----------
+  // Segnalato più volte dai giocatori: finito il mandato, il contatore restava a 0 settimane e l'elezione non
+  // arrivava mai. Il controllo stava in fondo alla catena delle scelte settimanali: in una partita piena di
+  // eventi (consultazioni, crisi, scene in Aula, trattative) c'era sempre qualcosa con priorità più alta e
+  // quel punto non veniva mai raggiunto. Ora, a fine turno, se l'elezione è scaduta passa davanti a tutto
+  // (salvo una settimana di voto o un risultato elettorale già in corso, nel qual caso slitta di una).
+  function presElectionDueNow() {
+    if (isPR() || state.regime || !state.player) return false;
+    if (state.mode && state.mode !== "party") return false;
+    if (state.pendingPresidentialRunoff) return state.turn >= state.pendingPresidentialRunoff.turn;
+    return state.turn >= (state.nextPresidentElectionTurn || 260);
+  }
+  var presDueOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await presDueOrigCore.apply(this, arguments);
+    try {
+      if (!presElectionDueNow()) return r;
+      var p = state.player;
+      var busy = state.phase !== "building" && !/_scene$/.test(state.phase || "");
+      if (busy) return r; // un voto o un risultato già in corso: se ne riparla la settimana prossima
+      var leader = p.playerIsLeader && p.inParliament;
+      var d = null;
+      if (isPresidentialSystem()) {
+        if (state.pendingPresidentialRunoff) {
+          if (p.playerIsLeader) d = buildPresidentialRunoffDossier();
+          else resolvePresidentialRunoff({}, { label: "Nessuna indicazione", runoffEndorse: null, effects: {} });
+        } else {
+          state.nextPresidentElectionTurn = state.turn + PRESIDENTIAL_TERM_TURNS;
+          var dd = generateDirectPresidentialDossier();
+          if (p.playerIsLeader) d = dd; else resolveDirectPresidentialRound1(dd, { label: "Nessuna indicazione", presEndorse: null, effects: {} });
+        }
+      } else {
+        state.nextPresidentElectionTurn = state.turn + 364;
+        if (leader) d = generatePresidentDossier();
+        else resolvePresidentElection(generatePresidentDossier(), { candidateId: null, label: "Non prendere posizione", effects: {} });
+      }
+      if (d) {
+        state.qtScene = null; state.leaderInterview = null; state.programMeeting = null; state.partyEventScene = null; state.consiglioComunaleScene = null;
+        state.aiDynamicDossier = d; state.currentDossierId = "ai_dynamic"; state.phase = "building";
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
 
   render();
 })();
