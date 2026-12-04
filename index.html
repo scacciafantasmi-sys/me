@@ -44085,6 +44085,14 @@
         counts = hamiltonApportion(sorted.map(function (x) { return x.w; }), MINISTRIES.length);
       }
     }
+    // Primarie di coalizione: il vincitore guida il governo anche se il suo partito non è il più grande.
+    else {
+      var primHead = typeof cprimPremierFor === "function" ? cprimPremierFor(sorted.map(function (x) { return x.id; })) : null;
+      if (primHead) {
+        sorted.sort(function (a, b) { return a.id === primHead ? -1 : b.id === primHead ? 1 : b.w - a.w; });
+        counts = hamiltonApportion(sorted.map(function (x) { return x.w; }), MINISTRIES.length);
+      }
+    }
     var allocation = { premierId: sorted[0].id, ministries: {} };
     var mIdx = 0;
     sorted.forEach(function (s, i) {
@@ -50793,6 +50801,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "4 dicembre 2026", m: "partito", t: "Primarie di coalizione", x: "Chiesto da un giocatore: se la tua coalizione è sotto il 50% nei sondaggi a meno di 90 giorni (13 settimane) dalle politiche, gli alleati chiedono primarie aperte per il candidato premier. Non vince per forza il partito più grande: contano il peso nella coalizione, la reputazione e le cose concrete fatte (leggi, modifiche, mozioni e referendum approvati negli ultimi cinque anni, essere al governo o a Palazzo Chigi). Puoi candidarti puntando sui risultati, investire nei gazebo in tutta Italia o fare un passo indietro e sostenere un alleato. Chi vince le primarie diventa Presidente del Consiglio se la coalizione vince le elezioni, anche guidando un partito più piccolo." },
     { d: "3 dicembre 2026", m: "partito", t: "L'elezione del Presidente arriva sempre", x: "Corretto un problema segnalato da più giocatori: finito il mandato del Presidente della Repubblica, il contatore restava a 0 settimane e l'elezione non arrivava mai. Il controllo era l'ultimo della settimana e, in una partita piena di eventi (consultazioni, crisi di governo, scene in Aula, trattative), c'era sempre qualcosa che passava prima. Ora, quando il mandato scade, l'elezione passa davanti a tutto. Slitta di una settimana solo se è in corso un voto o lo spoglio di un'altra elezione. Vale anche per le presidenziali dirette e il ballottaggio, se hai introdotto il presidenzialismo. Nei salvataggi già fermi a 0 settimane, l'elezione arriva alla prossima settimana giocata." },
     { d: "2 dicembre 2026", m: "partito", t: "Il Quirinale si conquista con i numeri", x: "Chiesto da un giocatore: l'elezione del Presidente della Repubblica ora si gioca davvero. Tre settimane prima si apre la corsa al Colle: puoi blindare la maggioranza su un nome comune, aprire all'opposizione per un Presidente di tutti o tenere le carte coperte. Poi votano i grandi elettori veri (deputati, senatori e 58 delegati delle Regioni), partito per partito e scrutinio dopo scrutinio come prevede la Costituzione: nei primi tre servono i due terzi, dal quarto basta la maggioranza assoluta. Se hai i numeri, decidi tu; se no, servono accordi, e dal quarto scrutinio i gruppi convergono sui nomi che possono vincere. Alla fine vedi tutti gli scrutini, voto per voto. Da Presidente del Consiglio, con almeno 50 anni come vuole l'articolo 84, puoi anche candidarti tu." },
     { d: "2 dicembre 2026", m: "partito", t: "Voti in Aula: numeri coerenti", x: "Segnalato da un giocatore: prima del voto si leggeva un conteggio (per esempio 224 contro 186) e a voto finito tutt'altro (356 contro 44). I tabellini generici erano casuali; ora partono dai seggi veri della Camera, maggioranza contro opposizione. E il voto di fiducia annuncia, sulla carta, gli stessi numeri (sì, no e astenuti in entrambe le Camere) che poi escono dal voto." },
@@ -58744,6 +58753,165 @@
     return r;
   };
 
+  // ---------- Primarie di coalizione per il candidato premier ----------
+  // Chiesto da un giocatore: «se guido il PD, primarie interne alla coalizione per scegliere il candidato
+  // premier, non per forza il partito con più percentuale: contano reputazione, cose concrete fatte e
+  // anche il peso del partito. Si fanno solo se la coalizione è sotto il 50% a 90 giorni dalle politiche».
+  // 90 giorni = 13 settimane. Il vincitore guida il governo se la coalizione vince (computeCabinetAllocation).
+  var CPRIM_WINDOW_WEEKS = 13;
+  function cprimMembers() {
+    var p = state.player;
+    if (!p || !p.allianceId) return null;
+    var coal = coalitionById(p.allianceId);
+    if (!coal) return null;
+    var active = activeParties().map(function (x) { return x.id; });
+    var ids = liveCoalitionMemberIds(coal).filter(function (id) { return id !== "player" && active.indexOf(id) !== -1; });
+    if (!ids.length) return null;
+    return { coal: coal, ids: ids.concat(["player"]) };
+  }
+  function cprimShare(id) { return id === "player" ? (state.player.sondaggi || 0) : (state.parties[id] || 0); }
+  function cprimDue() {
+    var p = state.player;
+    if (!p || !p.playerIsLeader || isPR() || state.regime) return false;
+    if (state.mode && state.mode !== "party") return false;
+    if (typeof presidentialExecutiveActive === "function" && presidentialExecutiveActive()) return false;
+    if (!state.nextElectionTurn || state.coalPrimaryAsked === state.nextElectionTurn) return false;
+    var w = state.nextElectionTurn - state.turn;
+    if (w < 2 || w > CPRIM_WINDOW_WEEKS) return false;
+    var m = cprimMembers();
+    if (!m) return false;
+    var tot = m.ids.reduce(function (s, id) { return s + cprimShare(id); }, 0);
+    return tot < 50;
+  }
+  // Cose concrete: leggi, modifiche, mozioni e referendum approvati negli ultimi cinque anni da quel partito.
+  function cprimDeeds(id) {
+    var p = state.player, names = [];
+    if (id === "player") names = ["Il tuo partito", p.name, p.short];
+    else { var pt = partyById(id); if (pt) names = [pt.name, pt.short]; }
+    var since = state.turn - 260;
+    var n = (state.policyHistory || []).filter(function (h) { return h.passed && h.week >= since && names.indexOf(h.proposer) !== -1; }).length;
+    var gov = id === "player" ? p.parliamentRole === "governo" : !!(state.govEntity && (state.govEntity.memberIds || []).indexOf(id) !== -1);
+    var premier = state.cabinet && state.cabinet.premierId === id;
+    return { laws: n, gov: gov, premier: premier, score: clamp(n * 9 + (gov ? 18 : 0) + (premier ? 15 : 0), 0, 100) };
+  }
+  // Reputazione: per il giocatore quella vera; per gli alleati una stima stabile per tutta la campagna.
+  function cprimRep(id, seed) {
+    if (id === "player") return clamp(state.player.reputazione || 50, 0, 100);
+    var h = 0, s = id + ":" + seed;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000;
+    var base = 42 + (h % 26);
+    var dl = state.partyLeaderOverrides && state.partyLeaderOverrides[id];
+    return clamp(base + (dl ? -2 : 0), 0, 100);
+  }
+  function cprimLeader(id) {
+    if (id === "player") return playerLeaderName();
+    var pt = partyById(id);
+    return (state.partyLeaderOverrides && state.partyLeaderOverrides[id]) || (pt && pt.leader) || (pt ? pt.name : id);
+  }
+  function cprimPartyName(id) { if (id === "player") return state.player.name; var pt = partyById(id); return pt ? pt.name : id; }
+  function cprimCandidates() {
+    var m = cprimMembers(); if (!m) return [];
+    var seed = state.nextElectionTurn || 0;
+    var tot = m.ids.reduce(function (s, id) { return s + cprimShare(id); }, 0) || 1;
+    return m.ids.map(function (id) {
+      var d = cprimDeeds(id);
+      return { id: id, name: cprimLeader(id), party: cprimPartyName(id), share: cprimShare(id), weight: cprimShare(id) / tot * 100, rep: cprimRep(id, seed), deeds: d };
+    }).sort(function (a, b) { return b.share - a.share; });
+  }
+  // Punteggio: 40% peso del partito nella coalizione, 35% reputazione, 25% cose concrete fatte.
+  function cprimScore(c, mods) {
+    var w = Math.min(100, c.weight * 1.6);
+    var s = w * 0.40 + c.rep * 0.35 + c.deeds.score * 0.25;
+    if (mods && mods[c.id]) s += mods[c.id];
+    return Math.max(1, s);
+  }
+  function cprimDossier() {
+    var p = state.player, cands = cprimCandidates(), m = cprimMembers();
+    state.coalPrimaryAsked = state.nextElectionTurn;
+    var tot = cands.reduce(function (s, c) { return s + c.share; }, 0);
+    var weeks = state.nextElectionTurn - state.turn;
+    var me = cands.filter(function (c) { return c.id === "player"; })[0];
+    var rivals = cands.filter(function (c) { return c.id !== "player"; });
+    var best = rivals.slice().sort(function (a, b) { return cprimScore(b) - cprimScore(a); })[0];
+    var list = cands.map(function (c) {
+      return c.name + " (" + c.party + ", " + fmt1(c.share) + "%, reputazione " + Math.round(c.rep) + ", " + c.deeds.laws + " provvedimenti approvati" + (c.deeds.premier ? ", premier uscente" : c.deeds.gov ? ", al governo" : "") + ")";
+    }).join("; ");
+    var cost = Math.round(Math.max(20000, (p.fondi || 0) * 0.04));
+    return { id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Verso le politiche · mancano " + weeks + " settimane", cat: "Coalizione",
+      title: "Primarie di coalizione: chi sarà il candidato premier?",
+      brief: m.coal.label + " è al " + fmt1(tot) + "% nei sondaggi: sotto la maggioranza, a meno di 90 giorni dal voto. Gli alleati chiedono primarie aperte per scegliere il candidato premier: non vince per forza il partito più grande, contano anche la reputazione e le cose concrete fatte. In corsa: " + list + ". Che cosa fai?",
+      coalPrimaryDossier: true,
+      choices: [
+        { label: "Mi candido: campagna sui risultati", hint: "Pesano di più le cose fatte e la reputazione", coalPrimary: "risultati", effects: {}, result: "" },
+        { label: "Mi candido: gazebo in tutta Italia", hint: "Costa " + cost.toLocaleString("it-IT") + " € ma porta più elettori ai seggi delle primarie", coalPrimary: "gazebo", cprimCost: cost, effects: {}, result: "" },
+        { label: "Non mi candido: sostengo " + best.name, hint: "Unità della coalizione: gli alleati apprezzano, ma il premier non sarai tu", coalPrimary: "sostieni", cprimSupport: best.id, effects: {}, result: "" }
+      ] };
+  }
+  function cprimResolve(choice) {
+    var p = state.player, cands = cprimCandidates(), mods = {};
+    if (!cands.length) return null;
+    var run = choice.coalPrimary !== "sostieni";
+    if (choice.coalPrimary === "risultati") mods.player = 4 + Math.max(0, (cprimDeeds("player").score - 30) * 0.12);
+    if (choice.coalPrimary === "gazebo") { mods.player = 8; p.fondi = Math.max(0, (p.fondi || 0) - (choice.cprimCost || 0)); p.visibilita = clamp((p.visibilita || 0) + 4, 0, 100); }
+    if (!run) { cands = cands.filter(function (c) { return c.id !== "player"; }); mods[choice.cprimSupport] = 10; }
+    var raw = cands.map(function (c) { var s = cprimScore(c, mods) * (0.85 + Math.random() * 0.3); return s * s; });
+    var sum = raw.reduce(function (a, b) { return a + b; }, 0) || 1;
+    var res = cands.map(function (c, i) { return { c: c, pct: raw[i] / sum * 100 }; }).sort(function (a, b) { return b.pct - a.pct; });
+    var votersK = Math.round(600 + Math.random() * 1400 + (choice.coalPrimary === "gazebo" ? 400 : 0));
+    var votersTxt = votersK >= 1000 ? (votersK / 1000).toFixed(1).replace(".", ",") + " milioni di" : votersK + " mila";
+    var win = res[0].c;
+    state.coalPrimary = { forElection: state.nextElectionTurn, heldTurn: state.turn, winnerId: win.id, winnerName: win.name, results: res.map(function (r) { return { id: r.c.id, name: r.c.name, pct: Math.round(r.pct * 10) / 10 }; }) };
+    var ct = state.coalitionTrust = state.coalitionTrust || {};
+    if (p.allianceId) ct[p.allianceId] = clamp((ct[p.allianceId] !== undefined ? ct[p.allianceId] : 50) + (run ? (win.id === "player" ? 3 : 5) : 10), 0, 100);
+    var text;
+    if (win.id === "player") {
+      p.sondaggi = Math.max(0, p.sondaggi + 0.6); p.reputazione = clamp((p.reputazione || 0) + 3, 0, 100);
+      text = "Vinci le primarie di coalizione con il " + fmt1(res[0].pct) + "% (" + votersTxt + " votanti ai gazebo). Sei tu il candidato premier: se la coalizione vince le politiche, Palazzo Chigi tocca a te, anche se non guidi il partito più grande.";
+    } else if (run) {
+      p.reputazione = clamp((p.reputazione || 0) + 1, 0, 100);
+      text = win.name + " (" + win.party + ") vince le primarie con il " + fmt1(res[0].pct) + "% (" + votersTxt + " votanti). Tu ti fermi al " + fmt1((res.filter(function (r) { return r.c.id === "player"; })[0] || { pct: 0 }).pct) + "%: riconosci la sconfitta e ti impegni a sostenere il candidato. Se la coalizione vince, il premier sarà " + win.name + ".";
+    } else {
+      p.reputazione = clamp((p.reputazione || 0) + 2, 0, 100);
+      text = "Fai un passo indietro per l'unità della coalizione. " + win.name + " (" + win.party + ") vince le primarie con il " + fmt1(res[0].pct) + "% (" + votersTxt + " votanti)" + (win.id === choice.cprimSupport ? ": il candidato che hai sostenuto." : ", a sorpresa, battendo il candidato che avevi sostenuto.") + " Se la coalizione vince, il premier sarà " + win.name + ".";
+    }
+    try { addDiaryEntry("Primarie di coalizione", text); } catch (e) {}
+    var table = '<details class="log" open style="margin-top:0.6rem"><summary>Risultati delle primarie<span>▾</span></summary>' +
+      res.map(function (r) {
+        var c = r.c;
+        return '<p style="margin:0.35rem 0 0"><strong>' + c.name + (c.id === "player" ? " (tu)" : "") + "</strong> · " + c.party + " — <strong>" + fmt1(r.pct) + "%</strong>" + (r === res[0] ? " ✅" : "") + "</p>" +
+          '<p class="ci-hint" style="margin:0">Peso nella coalizione ' + Math.round(c.weight) + "% · reputazione " + Math.round(c.rep) + " · cose fatte: " + c.deeds.laws + " provvedimenti approvati in 5 anni" + (c.deeds.premier ? ", premier uscente" : c.deeds.gov ? ", al governo" : "") + "</p>";
+      }).join("") + "</details>";
+    return { text: text, html: table };
+  }
+  // Il vincitore delle primarie guida il governo se la coalizione vince quelle elezioni.
+  function cprimPremierFor(memberIds) {
+    var cp = state.coalPrimary;
+    if (!cp || !cp.winnerId) return null;
+    if (state.turn < cp.forElection - 1 || state.turn > cp.forElection + 30) return null;
+    return memberIds.indexOf(cp.winnerId) !== -1 ? cp.winnerId : null;
+  }
+  var cprimOrigEngage = engageDueDossier;
+  engageDueDossier = function () {
+    try {
+      if (cprimDue()) { state.aiDynamicDossier = cprimDossier(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true; }
+    } catch (e) { if (window.console) console.error(e); }
+    return cprimOrigEngage.apply(this, arguments);
+  };
+  var cprimOrigChoice = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    var out = null;
+    if (choice && choice.coalPrimary) {
+      try { out = cprimResolve(choice); if (out) choice.result = out.text; } catch (e) { if (window.console) console.error(e); }
+    }
+    var r = cprimOrigChoice.apply(this, arguments);
+    if (out) {
+      try {
+        if (state.resultData) state.resultData.resultText = (state.resultData.resultText || out.text) + out.html;
+        if (state.log[0] && state.log[0].title === dossier.title) { state.log[0].result = out.text; state.log[0].cat = "Coalizione"; }
+      } catch (e) {}
+    }
+    return r;
+  };
   // ---------- Voti in Aula: numeri coerenti con i seggi veri ----------
   // Segnalato da un giocatore: prima del voto si leggeva «224 contro 186», a voto finito «356 contro 44».
   // I tabellini generici erano numeri casuali tra il 52% e il 70%, scollegati dai seggi; il voto di
