@@ -30425,13 +30425,13 @@
     // giocatore, adesioni spontanee della CPU), che invece già escludono categoricamente chi supererebbe
     // COALITION_IDEOLOGY_GAP_LIMIT — vedi wouldExceedCoalitionSpread. Qui si applica lo stesso identico
     // controllo, così un partito troppo lontano da un blocco non lo vede proprio più tra le opzioni.
-    if (currentId !== "centrodestra" && blocMembersLabel("centrodestra") && !wouldExceedCoalitionSpread(coalitionFamilyIds("centrodestra"), fam.id)) {
+    if (currentId !== "centrodestra" && blocMembersLabel("centrodestra") && !blocTooFarFor("centrodestra", fam.id)) {
       choices.push({ label: isPR() ? "Apparentati con il " + COALITIONS.centrodestra.label : "Allearsi con il Centrodestra", hint: blocMembersLabel("centrodestra") + " — soglia coalizione " + sc + "%",
         effects: { reputazione: 3 },
         result: "L'accordo con il centrodestra apre le porte a un listino comune, con soglia di coalizione al " + sc + "%.",
         alliance: "centrodestra" });
     }
-    if (currentId !== "campolargo" && blocMembersLabel("campolargo") && !wouldExceedCoalitionSpread(coalitionFamilyIds("campolargo"), fam.id)) {
+    if (currentId !== "campolargo" && blocMembersLabel("campolargo") && !blocTooFarFor("campolargo", fam.id)) {
       choices.push({ label: isPR() ? "Entra nel " + COALITIONS.campolargo.label : "Allearsi con il Campo Largo", hint: blocMembersLabel("campolargo") + " — soglia coalizione " + sc + "%",
         effects: { reputazione: 3 },
         result: "L'intesa con il campo largo porta il partito dentro una coalizione ampia, soglia al " + sc + "%.",
@@ -30672,6 +30672,7 @@
   var CPU_UPRISING_COOLDOWN_FAIL_TURNS = 30;
   var CPU_UPRISING_MAX_SUPPORT = 30;
   var UPRISING_CITIES = ["Roma", "Milano", "Napoli", "Torino", "Palermo", "Genova", "Bologna", "Firenze", "Bari", "Catania", "Venezia", "Verona", "Padova", "Trieste", "Reggio Calabria", "Perugia", "Cagliari", "Ancona"];
+  function fallenRegimeIsHappy(fel) { return fel !== undefined && fel >= 6.5; }
   function civilWarSuccessProbability() {
     var cp = state.countryProfile;
     var discontento = clamp((6 - cp.felicita) / 5, 0, 1);
@@ -30715,9 +30716,15 @@
     if (state.collapseSaga && state.collapseSaga.active) return false;
     if (state.turn < (state.cpuUprisingCooldownTurn || 0)) return false;
     if ((state.turn - state.regime.since) < CPU_UPRISING_MIN_TURNS_SINCE_REGIME) return false;
+    // Segnalato da un giocatore: «i regimi cadono sempre, dovrebbe basarsi sulla felicità della
+    // popolazione». La rivolta parte dal malcontento reale: con un paese felice (felicità da 6/10 in su)
+    // la piazza non si solleva, anche con un consenso politico basso; più il paese è infelice, più è probabile.
+    var fel = state.countryProfile ? state.countryProfile.felicita : 5;
+    if (fel >= 6) return false;
     var support = Math.min(p.sondaggi, state.consensoGoverno !== undefined ? state.consensoGoverno : p.sondaggi);
-    if (support >= CPU_UPRISING_MAX_SUPPORT) return false;
-    var prob = clamp((CPU_UPRISING_MAX_SUPPORT - support) / 110, 0.015, 0.18);
+    var discontent = clamp((6 - fel) / 5, 0, 1);
+    if (support >= CPU_UPRISING_MAX_SUPPORT && fel >= 4) return false;
+    var prob = clamp(discontent * 0.1 + Math.max(0, CPU_UPRISING_MAX_SUPPORT - support) / 300, 0.01, 0.18);
     return Math.random() < prob;
   }
   function triggerCpuUprisingAgainstPlayerRegime() {
@@ -30810,7 +30817,8 @@
     var isPlayerInstigator = saga.instigator === "player";
     var fallenIsPlayer = !!state.regime.isPlayer;
     var regimeLabel = regimeLabelName(state.regime.type);
-    var prob = clamp(civilWarSuccessProbability() + saga.momentum / 100, 0.03, 0.92);
+    var felR = cp.felicita;
+    var prob = clamp(civilWarSuccessProbability() + saga.momentum / 100 - (fallenRegimeIsHappy(felR) ? 0.25 : 0), 0.03, 0.92);
     var success = Math.random() < prob;
     state.uprisingSaga = null;
     var title, brief;
@@ -31373,7 +31381,8 @@
     if (state.consensoGoverno === undefined || state.consensoGoverno >= COUP_TRUST_THRESHOLD) return false;
     if (state.turn < (state.coupCooldownTurn || 0)) return false;
     var deficit = (COUP_TRUST_THRESHOLD - state.consensoGoverno) / COUP_TRUST_THRESHOLD;
-    return Math.random() < clamp(0.025 + deficit * 0.1, 0.025, 0.12);
+    var felC = state.countryProfile ? state.countryProfile.felicita : 5;
+    return Math.random() < clamp(0.025 + deficit * 0.1, 0.025, 0.12) * clamp((7.5 - felC) / 3, 0.2, 1.5);
   }
   function buildCoupDossier() {
     state.coupCooldownTurn = state.turn + COUP_COOLDOWN_TURNS;
@@ -31731,7 +31740,9 @@
     state.activeConflicts = (state.activeConflicts || []).filter(function (c) { return String(c.id).indexOf("cpu_coup_nato_") !== 0; });
     var org = partyById(w.orgId), weeks = state.turn - w.startTurn, text;
     var stillRegime = state.regime && !state.regime.isPlayer;
-    if (stillRegime && Math.random() < 0.55) {
+    // La caduta dipende dal paese: un regime con la popolazione dalla sua resiste, uno odiato crolla.
+    var felN = state.countryProfile ? state.countryProfile.felicita : 5;
+    if (stillRegime && Math.random() < clamp(0.3 + (5.5 - felN) * 0.12, 0.1, 0.85)) {
       var name = regimeLabelName(state.regime.type);
       state.regime = null; restoreRegimeBannedParties();
       state.govEntity = null; state.cabinet = null;
@@ -31776,7 +31787,7 @@
   function coupWarRatio(w) {
     var cp = state.countryProfile, cg = state.consensoGoverno !== undefined ? state.consensoGoverno : 35;
     var weeks = state.turn - w.startTurn;
-    var r = 0.34 + (cg - 35) / 120 + (cp.felicita - 5) * 0.025 + (cp.sicurezza - 5) * 0.015 + (cp.difesa - 5) * 0.02 + Math.min(0.2, weeks * 0.006) + w.allies.length * 0.04;
+    var r = 0.34 + (cg - 35) / 120 + (cp.felicita - 5) * 0.05 + (cp.sicurezza - 5) * 0.015 + (cp.difesa - 5) * 0.02 + Math.min(0.2, weeks * 0.006) + w.allies.length * 0.04;
     return clamp(r, 0.12, 0.8);
   }
   function endCoupNatoWar(kind, w) {
@@ -32246,6 +32257,16 @@
         seatsById[e.members[0]] = { camera: camTotal, senato: senTotal };
       } else {
         var memberVotes = e.members.map(function (mid) { return mid === "player" ? p.sondaggi : state.parties[mid]; });
+        // Segnalato da un giocatore: «sono entrato in Parlamento senza superare la soglia». Come nella legge
+        // elettorale reale, dentro una coalizione che supera la soglia una lista sotto la soglia individuale
+        // non elegge nessuno: i suoi voti valgono per la coalizione, i seggi vanno agli alleati sopra soglia.
+        var sogliaLista = state.electoralThresholdParty || 3;
+        var eligible = e.members.map(function (mid, mi) {
+          if (memberVotes[mi] >= sogliaLista) return true;
+          if (mid === "player") { try { var hs = regionalistHomeShare(p); if (hs !== null && hs >= 20) return true; } catch (err) {} }
+          return false;
+        });
+        if (eligible.some(Boolean)) memberVotes = memberVotes.map(function (v, mi) { return eligible[mi] ? v : 0; });
         var camSplit = hamiltonApportion(memberVotes, camTotal);
         var senSplit = hamiltonApportion(memberVotes, senTotal);
         e.members.forEach(function (mid, mi) {
@@ -32706,6 +32727,7 @@
     state.electionResults.unshift({
       turn: state.turn, legislature: state.legislature, sondaggi: p.sondaggi,
       allianceId: p.allianceId, qualified: playerQualified,
+      coalitionRan: !!(playerEntity && playerEntity.isCoalition), coalitionQualified: !!(playerEntity && playerEntity.isCoalition && playerEntity.qualifies),
       seatsCamera: p.seatsCamera, seatsSenato: p.seatsSenato
     });
 
@@ -44523,6 +44545,20 @@
   // molto a sinistra e uno molto a destra, mai verificati l'uno contro l'altro). Segnalato da un
   // giocatore: qui il controllo guarda all'intera ESTENSIONE ideologica della coalizione (dal membro più a
   // sinistra a quello più a destra, giocatore incluso), non solo alla coppia giocatore-candidato.
+  // Chiesto da un giocatore: guidando +Europa o Italia Viva («Liberale e Riformista») alle elezioni
+  // compariva solo il Centrodestra. I partiti di centro (liberali, europeisti, tecnoprogressisti,
+  // cattolici) nella realtà si alleano con entrambi i blocchi: per loro i due poli storici restano
+  // sempre possibili, purché nel blocco non ci siano estremisti.
+  var CENTRIST_SWING_FAMILIES = { liberale: true, europeista: true, tecnoprogressista: true, cattolico: true };
+  function blocTooFarFor(blocId, famId) {
+    var fams = coalitionFamilyIds(blocId);
+    if (!wouldExceedCoalitionSpread(fams, famId)) return false;
+    if ((blocId === "centrodestra" || blocId === "campolargo") && CENTRIST_SWING_FAMILIES[famId] && !fams.some(function (f) { return isExtremistFamily(f); })) {
+      var pos = fams.map(function (f) { return LEFT_RIGHT_POSITION[f]; }).filter(function (v) { return v !== undefined; }).concat([LEFT_RIGHT_POSITION[famId] || 0]);
+      return (Math.max.apply(null, pos) - Math.min.apply(null, pos)) > 3;
+    }
+    return true;
+  }
   function wouldExceedCoalitionSpread(existingFamilyIds, candidateFamilyId) {
     var candPos = LEFT_RIGHT_POSITION[candidateFamilyId];
     if (candPos === undefined) return false;
@@ -45476,14 +45512,14 @@
     // possono in nessun caso allearsi: qui il rifiuto è categorico, non solo una bassa probabilità. Guarda
     // all'ESTENSIONE ideologica reale del blocco (tutti i suoi membri attuali), non a una singola famiglia
     // rappresentativa: Centrodestra/Campo Largo mettono già insieme più famiglie diverse tra loro.
-    if (wouldExceedCoalitionSpread(coalitionFamilyIds(blocId), fam.id)) {
+    if (blocTooFarFor(blocId, fam.id)) {
       p.reputazione = clamp(p.reputazione - rand(0.5, 2), 0, 100);
       state.log.unshift({ week: state.turn, title: "Invito di alleanza rifiutato", choiceLabel: label, result: label + " rifiuta categoricamente: le due linee politiche sono troppo distanti per un'alleanza credibile.", headlines: [], type: "dossier", cat: "Strategia Elettorale" });
       return { accepted: false, label: label, incompatible: true };
     }
     var acceptProb;
     if (blocId === "centrodestra") acceptProb = CENTRODESTRA_ALIGNED_FAMILIES[fam.id] ? 0.75 : 0.2;
-    else if (blocId === "campolargo") acceptProb = CAMPOLARGO_ALIGNED_FAMILIES[fam.id] ? 0.75 : 0.2;
+    else if (blocId === "campolargo") acceptProb = CAMPOLARGO_ALIGNED_FAMILIES[fam.id] ? 0.75 : CENTRIST_SWING_FAMILIES[fam.id] ? 0.55 : 0.2;
     else {
       var members = coal ? coal.members : [];
       var avgRel = members.length ? members.reduce(function (s, id) { return s + (state.partyRelations && state.partyRelations[id] !== undefined ? state.partyRelations[id] : 50); }, 0) / members.length : 50;
@@ -46154,7 +46190,7 @@
     }).join("") + "</div>";
 
     var lastResult = state.electionResults[0];
-    var allianceLabel = lastResult.allianceId ? ((coalitionById(lastResult.allianceId) || {}).label || "una coalizione") : "da solo";
+    var allianceLabel = lastResult.allianceId ? "con " + ((coalitionById(lastResult.allianceId) || {}).label || "una coalizione") : "da solo";
 
     // Chi vince davvero non è il partito più votato in assoluto, è chi somma più seggi nel proprio
     // blocco (coalizione o partito solo): vedi state.lastElectionStandings, salvato in resolveElection()
@@ -46184,7 +46220,10 @@
     html += "<p>" + p.name + " si è presentato <strong>" + allianceLabel + "</strong> con il <strong>" + fmt1(lastResult.sondaggi) + "%</strong> dei consensi. ";
     html += success
       ? "Risultato: <strong>" + p.seatsCamera + "</strong> seggi alla Camera e <strong>" + p.seatsSenato + "</strong> al Senato."
-      : "La soglia di sbarramento non è stata raggiunta: nessun seggio in questa legislatura.";
+      : (lastResult.coalitionQualified
+        ? "La coalizione supera la soglia, ma il partito resta sotto il " + (state.electoralThresholdParty || 3) + "%: i suoi voti contano per la coalizione, ma non elegge nessuno in questa legislatura."
+        : "La soglia di sbarramento non è stata raggiunta: nessun seggio in questa legislatura.");
+    if (lastResult.allianceId && lastResult.coalitionRan === false && lastResult.turn >= 0) html += " La coalizione non ha superato la soglia del " + (state.electoralThresholdCoalition || 10) + "%: il partito è stato valutato da solo, sulla soglia individuale del " + (state.electoralThresholdParty || 3) + "%.";
     html += "</p>";
     html += standingsHtml;
     html += '<p class="eyebrow" style="margin-top:1.1rem">Classifica dei singoli partiti</p>';
@@ -50801,6 +50840,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "5 dicembre 2026", m: "partito", t: "Regimi, alleanze di centro e soglia di sbarramento", x: "Tre segnalazioni dei giocatori. I regimi ora reggono o cadono in base alla felicità del paese: con la popolazione contenta (6/10 o più) la piazza non si solleva, e rivolte, golpe e interventi esterni hanno molte più probabilità di riuscire contro un regime odiato che contro uno con il paese dalla sua. I partiti di centro (Liberale e Riformista, europeisti, tecnoprogressisti, cattolici: per esempio +Europa o Italia Viva) alle elezioni possono scegliere sia il Centrodestra sia il Campo Largo. E la soglia di sbarramento vale anche dentro le coalizioni, come nella legge reale: se la coalizione supera la soglia ma la tua lista resta sotto il 3%, i tuoi voti contano per la coalizione ma non eleggi nessuno; la schermata del voto ora lo spiega, e dice anche quando la coalizione non ha superato la sua soglia." },
     { d: "4 dicembre 2026", m: "partito", t: "Cambia nome al leader quando vuoi", x: "Nella pagina Partito c'è ora la scheda del tuo leader (foto, nome, età) con il pulsante «Cambia nome»: scrivi il nuovo nome e salvi, a partita in corso. Il nuovo nome compare ovunque, dall'Aula ai giornali, e se sei Presidente del Consiglio o della Repubblica si aggiorna anche lì. Età, tratti e carriera restano gli stessi." },
     { d: "4 dicembre 2026", m: "partito", t: "Primarie di coalizione", x: "Chiesto da un giocatore: se la tua coalizione è sotto il 50% nei sondaggi a meno di 90 giorni (13 settimane) dalle politiche, gli alleati chiedono primarie aperte per il candidato premier. Non vince per forza il partito più grande: contano il peso nella coalizione, la reputazione e le cose concrete fatte (leggi, modifiche, mozioni e referendum approvati negli ultimi cinque anni, essere al governo o a Palazzo Chigi). Puoi candidarti puntando sui risultati, investire nei gazebo in tutta Italia o fare un passo indietro e sostenere un alleato. Chi vince le primarie diventa Presidente del Consiglio se la coalizione vince le elezioni, anche guidando un partito più piccolo." },
     { d: "3 dicembre 2026", m: "partito", t: "L'elezione del Presidente arriva sempre", x: "Corretto un problema segnalato da più giocatori: finito il mandato del Presidente della Repubblica, il contatore restava a 0 settimane e l'elezione non arrivava mai. Il controllo era l'ultimo della settimana e, in una partita piena di eventi (consultazioni, crisi di governo, scene in Aula, trattative), c'era sempre qualcosa che passava prima. Ora, quando il mandato scade, l'elezione passa davanti a tutto. Slitta di una settimana solo se è in corso un voto o lo spoglio di un'altra elezione. Vale anche per le presidenziali dirette e il ballottaggio, se hai introdotto il presidenzialismo. Nei salvataggi già fermi a 0 settimane, l'elezione arriva alla prossima settimana giocata." },
