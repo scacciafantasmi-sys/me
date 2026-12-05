@@ -2422,6 +2422,7 @@
         renderChoiceButtons(QT_PREP[qt.isPlayerGov ? "gov" : "opp"], "qt2-prep") + "</div>";
       return html;
     }
+    qtFixGovLabel(qt);
     html += "<h2>Il Governo " + qt.govLabel + " risponde alle interrogazioni</h2>";
     var shown = qt.exchanges.slice(0, Math.min(qt.step + 1, qt.exchanges.length)), pending = false;
     shown.forEach(function (ex, i) {
@@ -5842,6 +5843,7 @@
     var extra = p.sezioni > ITALY_LOCATIONS.length
       ? '<p class="ci-hint">+' + (Math.floor(p.sezioni) - ITALY_LOCATIONS.length) + ' altre sezioni minori diffuse sul territorio.</p>' : "";
     return '<section aria-label="Presenza sul territorio"><p class="eyebrow">Presenza sul territorio (' + open.length + (p.sezioni > ITALY_LOCATIONS.length ? "+" : "") + ')</p>' +
+      '<p class="ci-hint">La sede nazionale è la città della prima sezione del partito e resta quella: le nuove sezioni si aggiungono alle altre città.</p>' +
       '<div class="nuclei-grid">' + pills + '</div>' + extra + '</section>';
   }
 
@@ -8708,7 +8710,10 @@
     if (p.fondi < cost) return null;
     p.fondi -= cost;
     p.localSectionCooldownTurn = state.turn + 1;
-    if (!p.sezioniLocations) p.sezioniLocations = [];
+    // Segnalato da un giocatore: aprendo una sezione in un'altra città, quella diventava la sede
+    // nazionale. Le sezioni già aperte (anche quelle assegnate in automatico) vengono fissate prima, così
+    // la sede nazionale resta la prima città e la nuova sezione si aggiunge in coda.
+    p.sezioniLocations = openNuclei().map(function (l) { return { name: l.name, region: l.region }; });
     p.sezioniLocations.push({ name: loc.name, region: loc.region });
     p.sezioni = Math.max(p.sezioni, p.sezioniLocations.length);
     if (ally) {
@@ -20515,7 +20520,7 @@
     // provenienza (parent.familyId): un partito nato da una scissione socialista non può chiamarsi
     // "Movimento Sovrana" tanto quanto uno nato da una scissione sovranista non può chiamarsi
     // "Fronte Rossa".
-    var existingNames = PARTIES.map(function (pt) { return pt.name.toLowerCase(); });
+    var existingNames = takenPartyNames();
     var label, word, name;
     for (var attempt = 0; attempt < 20; attempt++) {
       label = SPLINTER_LABELS[Math.floor(Math.random() * SPLINTER_LABELS.length)];
@@ -20523,6 +20528,7 @@
       name = (attempt === 0 && Math.random() < 0.4 && familyFullPartyName(split.familyId, existingNames)) || (label.label + " " + word);
       if (existingNames.indexOf(name.toLowerCase()) === -1) break;
     }
+    name = uniquePartyName(name, existingNames);
     var id = "dyn_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "") + "_" + week;
     var short = name.split(" ").map(function (w) { return w[0]; }).join("").toUpperCase();
     return {
@@ -20722,7 +20728,7 @@
     { label: "Percorso Cittadino", gender: "m" }
   ];
   function generateSpontaneousParty(week) {
-    var existingNames = activeParties().map(function (pt) { return pt.name.toLowerCase(); });
+    var existingNames = takenPartyNames();
     var family = FAMILIES[Math.floor(Math.random() * FAMILIES.length)];
     var label, word, name;
     for (var attempt = 0; attempt < 20; attempt++) {
@@ -20731,6 +20737,7 @@
       name = (attempt === 0 && Math.random() < 0.4 && familyFullPartyName(family.id, existingNames)) || (label.label + " " + word);
       if (existingNames.indexOf(name.toLowerCase()) === -1) break;
     }
+    name = uniquePartyName(name, existingNames);
     var id = "dyn_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "") + "_" + week;
     var short = name.split(" ").map(function (w) { return w[0]; }).join("").toUpperCase();
     return {
@@ -25728,7 +25735,9 @@
     // Stesso bug e stessa correzione di resolveLeggeIfDue (vedi lì il commento completo): niente
     // nationalMetric qui, l'effetto della mozione sull'indicatore è già applicato sopra.
     var choices = buildSituationChoices({ noun: "l'esito di questo voto in Aula", city: city, rivalName: rival.name, rivalId: rival.id, coherent: true, themeId: METRIC_TO_THEME_ID[topic.metric], inParliament: !!p.inParliament }, 5);
-    var announceHtml = buildEnactmentAnnouncement({ passed: passed, kindLabel: "Mozione", repDelta: repDelta, isGoverno: isGoverno });
+    var mozVote = null;
+    try { mozVote = mozioneVoteBreakdown(topic, passed); } catch (e) { if (window.console) console.error(e); }
+    var announceHtml = buildEnactmentAnnouncement({ passed: passed, kindLabel: "Mozione", repDelta: repDelta, isGoverno: isGoverno, tallyHtml: mozVote ? lawTallyHtml(mozVote) : undefined }) + (mozVote ? lawScrutinioHtml(mozVote) : "");
     recordPolicyOutcome("Mozione", topic.title, passed, "Il tuo partito", topic.metric);
     return {
       id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: passed ? "La tua mozione è passata in Aula" : "La tua mozione è stata respinta in Aula",
@@ -30820,7 +30829,7 @@
   // non è il vecchio partito che "rinasce", è una forza nuova che ne raccoglie l'eredità politica dopo
   // la condanna del suo ex leader (vedi buildDictatorVerdictDossier sotto).
   function generateRegimeSuccessorParty(mem, week) {
-    var existingNames = PARTIES.concat(state.dynamicParties || []).map(function (pt) { return pt.name.toLowerCase(); });
+    var existingNames = takenPartyNames();
     var label, word, name;
     for (var attempt = 0; attempt < 20; attempt++) {
       label = SPLINTER_LABELS[Math.floor(Math.random() * SPLINTER_LABELS.length)];
@@ -30828,6 +30837,7 @@
       name = (attempt === 0 && Math.random() < 0.4 && familyFullPartyName(mem.family, existingNames)) || (label.label + " " + word);
       if (existingNames.indexOf(name.toLowerCase()) === -1) break;
     }
+    name = uniquePartyName(name, existingNames);
     var id = "dyn_" + name.toLowerCase().replace(/[^a-z0-9]+/g, "") + "_" + week;
     var short = name.split(" ").map(function (w) { return w[0]; }).join("").toUpperCase();
     var baseParty = mem.fallenPartyId ? partyById(mem.fallenPartyId) : null;
@@ -42942,10 +42952,16 @@
     if (!ge) return "";
     if (ge.id === "player") return state.player ? state.player.name : "";
     var coal = coalitionById(ge.id);
-    if (coal) return coal.label;
+    if (coal) { ge.lastLabel = coal.label; return coal.label; }
     var party = partyById(ge.id);
     if (party) return party.name;
-    return ge.id;
+    // Segnalato da un giocatore: nel question time compariva «Il Governo dyn_coal_sovranista_294». Una
+    // coalizione nata in partita e poi sciolta non ha più un nome in elenco: si usa l'ultimo nome noto,
+    // altrimenti i partiti che sostengono il governo. Mai un id interno a schermo.
+    if (ge.lastLabel) return ge.lastLabel;
+    var names = (ge.memberIds || []).map(function (id) { if (id === "player") return state.player ? (state.player.short || state.player.name) : null; var pt = partyById(id); return pt ? (pt.short || pt.name) : null; }).filter(Boolean);
+    if (names.length) return names.slice(0, 4).join("–");
+    return entityNameFallback(ge.id);
   }
   // ---------- Storia del Paese: epoche di governo ----------
   // Un'epoca comincia a ogni nuova legislatura (vedi resolveElection) e si chiude quando la successiva
@@ -46299,8 +46315,14 @@
   // per dare il senso di essere davvero seduti in Aula ad ascoltare, non di leggere un elenco. Solo
   // all'ultimo passo compare il vero turno del giocatore: come opposizione (prima il tema, poi lo scrive
   // di suo pugno) o come governo (risponde di suo pugno a una delle domande già poste).
+  function qtFixGovLabel(qt) {
+    if (!qt || !/^(dyn_|c_|dp_|split_)|_\d+$/.test(String(qt.govLabel))) return;
+    var bad = String(qt.govLabel); qt.govLabel = govEntityLabel() || "in carica";
+    (qt.exchanges || []).forEach(function (x) { Object.keys(x).forEach(function (k) { if (typeof x[k] === "string") x[k] = x[k].split(bad).join(qt.govLabel); }); });
+  }
   function renderQuestionTimeScene() {
     var qt = state.qtScene;
+    qtFixGovLabel(qt);
     var html = '<div class="qt-scene"><p class="qt-eyebrow">Question Time — Aula della Camera</p>' +
       "<h2>Il Governo " + qt.govLabel + " risponde alle interrogazioni</h2>" +
       '<p class="ci-hint">Una volta al mese l\'Aula si ferma per il question time: si prende posto, e le domande scorrono una alla volta.</p>';
@@ -50889,6 +50911,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "5 dicembre 2026", m: "partito", t: "Mozioni: chi ha votato cosa, e altre correzioni", x: "Segnalazioni di un giocatore. Dopo il voto su una tua mozione vedi il tabellino coi seggi veri, cosa ha votato ogni partito e perché è passata o è stata respinta, come già per le leggi. Nei campi di testo con un limite (ideologia, carattere del leader, nomi) compare il contatore dei caratteri. Corretti tre errori: nel question time poteva comparire un codice interno al posto del nome del governo («dyn_coal_…»); due partiti nati in partita potevano avere lo stesso nome (i doppioni già presenti vengono distinti con un aggettivo); e aprendo una sezione in un'altra città questa poteva diventare la sede nazionale, che ora resta la città della prima sezione." },
     { d: "5 dicembre 2026", m: "partito", t: "Prima Repubblica: tema notte", x: "Chiesto da un giocatore: in Prima Repubblica puoi passare dalla carta di giornale d'epoca a un tema scuro, più riposante per gli occhi la sera. Il pulsante «🌙 Tema notte» è nel riquadro «Salva i tuoi progressi», accanto ad «Animazioni»; premilo di nuovo («☀️ Tema giorno») per tornare alla carta chiara. La scelta resta ricordata su questo dispositivo." },
     { d: "5 dicembre 2026", m: "partito", t: "Regimi, alleanze di centro e soglia di sbarramento", x: "Tre segnalazioni dei giocatori. I regimi ora reggono o cadono in base alla felicità del paese: con la popolazione contenta (6/10 o più) la piazza non si solleva, e rivolte, golpe e interventi esterni hanno molte più probabilità di riuscire contro un regime odiato che contro uno con il paese dalla sua. I partiti di centro (Liberale e Riformista, europeisti, tecnoprogressisti, cattolici: per esempio +Europa o Italia Viva) alle elezioni possono scegliere sia il Centrodestra sia il Campo Largo. E la soglia di sbarramento vale anche dentro le coalizioni, come nella legge reale: se la coalizione supera la soglia ma la tua lista resta sotto il 3%, i tuoi voti contano per la coalizione ma non eleggi nessuno; la schermata del voto ora lo spiega, e dice anche quando la coalizione non ha superato la sua soglia." },
     { d: "4 dicembre 2026", m: "partito", t: "Cambia nome al leader quando vuoi", x: "Nella pagina Partito c'è ora la scheda del tuo leader (foto, nome, età) con il pulsante «Cambia nome»: scrivi il nuovo nome e salvi, a partita in corso. Il nuovo nome compare ovunque, dall'Aula ai giornali, e se sei Presidente del Consiglio o della Repubblica si aggiorna anche lì. Età, tratti e carriera restano gli stessi." },
@@ -57791,6 +57814,32 @@
     gratuitista: ["Tutto Gratis", "Servizi per Tutti", "Lista Gratuità", "Diritti Gratuiti", "Movimento Gratis", "Bene Comune per Tutti", "Partito dei Servizi Pubblici", "Accesso Libero", "Senza Ticket", "Porte Aperte"],
     comunismolusso: ["Abbondanza per Tutti*", "Lusso Comune*", "Futuro Automatico*", "Partito del Tempo Libero", "Macchine al Popolo*", "Domani Senza Lavoro*", "Post-Scarsità*", "Robot per Tutti*", "Ozio Creativo", "Settimana Corta"]
   };
+  // Segnalato da un giocatore: due «Percorso Civico Bandiera» nell'elenco dei rapporti con i partiti. I
+  // partiti nati da scissione controllavano solo i nomi dei partiti di partenza, non quelli nati in
+  // partita: ora ogni nuovo partito evita tutti i nomi già usati (giocatore compreso), e i doppioni già
+  // presenti nei salvataggi vengono distinti con un aggettivo.
+  function takenPartyNames() {
+    var all = PARTIES.concat(state.dynamicParties || []).map(function (pt) { return String(pt.name || "").toLowerCase(); });
+    if (state.player && state.player.name) all.push(state.player.name.toLowerCase());
+    return all;
+  }
+  var PARTY_NAME_SUFFIXES = ["Popolare", "Riformista", "Sociale", "Civile", "Indipendente", "Liberale", "Nazionale", "Democratico"];
+  function uniquePartyName(name, taken) {
+    if (taken.indexOf(name.toLowerCase()) === -1) return name;
+    for (var i = 0; i < PARTY_NAME_SUFFIXES.length; i++) { var n = name + " " + PARTY_NAME_SUFFIXES[i]; if (taken.indexOf(n.toLowerCase()) === -1) return n; }
+    return name + " " + (taken.length + 1);
+  }
+  function dedupePartyNames() {
+    try {
+      var seen = PARTIES.map(function (pt) { return String(pt.name).toLowerCase(); });
+      if (state.player && state.player.name) seen.push(state.player.name.toLowerCase());
+      (state.dynamicParties || []).forEach(function (pt) {
+        var n = String(pt.name || "");
+        if (seen.indexOf(n.toLowerCase()) !== -1) { pt.name = uniquePartyName(n, seen); pt.short = pt.name.split(" ").map(function (w) { return w[0]; }).join("").toUpperCase(); }
+        seen.push(pt.name.toLowerCase());
+      });
+    } catch (e) {}
+  }
   function familyFullPartyName(familyId, existingNames) {
     var pool = (FAMILY_FULL_PARTY_NAMES[familyId] || []).filter(function (n) { return !(isPR() && /\*$/.test(n)); }).map(function (n) { return n.replace(/\*$/, ""); })
       .filter(function (n) { return (existingNames || []).indexOf(n.toLowerCase()) === -1; });
@@ -59065,6 +59114,57 @@
   if (typeof document !== "undefined") document.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && e.target && e.target.id === "lr-input") { e.preventDefault(); lrApply(e.target.value); }
   });
+  // ---------- Mozioni: chi ha votato cosa ----------
+  // Chiesto da un giocatore: come per le proposte di legge, anche per le mozioni si vede il voto di ogni
+  // gruppo e il perché. L'esito della mozione resta quello di sempre; i voti dei gruppi partono dai seggi
+  // veri e dagli orientamenti (lawVoteCount), e i gruppi più incerti si spostano finché il conteggio non
+  // torna con l'esito.
+  function mozioneVoteBreakdown(topic, passed) {
+    var p = state.player;
+    var law = { title: topic.title, proposerId: "player", proposerFamily: p.family, metric: topic.metric };
+    var c = lawVoteCount(law, "si");
+    var flip = c.rows.filter(function (r) { return !r.isPlayer; });
+    function tally() { var t = { si: 0, no: 0, astenuto: 0 }; c.rows.forEach(function (r) { t[r.vote] += r.seats; }); c.si = t.si; c.no = t.no; c.astenuti = t.astenuto; }
+    tally();
+    if (passed && c.si <= c.no) {
+      flip.sort(function (a, b) { return b.stance - a.stance; });
+      for (var i = 0; i < flip.length && c.si <= c.no; i++) { if (flip[i].vote !== "si") { flip[i].vote = flip[i].vote === "no" ? "astenuto" : "si"; tally(); if (c.si <= c.no && flip[i].vote === "astenuto") { flip[i].vote = "si"; tally(); } } }
+    } else if (!passed && c.si > c.no) {
+      flip.sort(function (a, b) { return a.stance - b.stance; });
+      for (var j = 0; j < flip.length && c.si > c.no; j++) { if (flip[j].vote !== "no") { flip[j].vote = flip[j].vote === "si" ? "astenuto" : "no"; tally(); if (c.si > c.no && flip[j].vote === "astenuto") { flip[j].vote = "no"; tally(); } } }
+    }
+    if (!c.rows.length || (passed ? c.si <= c.no : c.si > c.no)) return null;
+    c.passed = passed; c.law = law;
+    return c;
+  }
+
+  // ---------- Contatore dei caratteri nei campi di testo ----------
+  // Chiesto da un giocatore: dove c'è un limite (ideologia, carattere del leader, nomi…) si vede quanti
+  // caratteri restano, invece di accorgersene quando il testo smette di entrare.
+  function ccUpdate(el) {
+    var max = parseInt(el.getAttribute("maxlength"), 10);
+    if (!max || max < 0) return;
+    var box = el.nextElementSibling && el.nextElementSibling.classList && el.nextElementSibling.classList.contains("char-count") ? el.nextElementSibling : null;
+    if (!box) { box = document.createElement("div"); box.className = "char-count"; box.style.cssText = "font-size:0.75rem;text-align:right;margin-top:2px;color:var(--text-dim)"; el.parentNode.insertBefore(box, el.nextSibling); }
+    var n = (el.value || "").length;
+    box.textContent = n + "/" + max + " caratteri";
+    box.style.color = n >= max ? "var(--critical)" : n >= max * 0.9 ? "var(--warning)" : "var(--text-dim)";
+  }
+  function ccScan() {
+    try {
+      document.querySelectorAll('input[maxlength]:not([type="number"]):not([type="hidden"]), textarea[maxlength]').forEach(function (el) {
+        if ((parseInt(el.getAttribute("maxlength"), 10) || 0) < 8) return;
+        ccUpdate(el);
+      });
+    } catch (e) {}
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("input", function (e) { var t = e.target; if (t && t.hasAttribute && t.hasAttribute("maxlength") && (t.tagName === "TEXTAREA" || t.tagName === "INPUT")) ccUpdate(t); });
+    try { new MutationObserver(function () { if (ccScan.t) return; ccScan.t = setTimeout(function () { ccScan.t = null; ccScan(); }, 60); }).observe(document.body, { childList: true, subtree: true }); } catch (e) {}
+    setTimeout(ccScan, 300);
+  }
+  var ddOrigRender = render;
+  render = function () { try { dedupePartyNames(); } catch (e) {} return ddOrigRender.apply(this, arguments); };
   // ---------- Voti in Aula: numeri coerenti con i seggi veri ----------
   // Segnalato da un giocatore: prima del voto si leggeva «224 contro 186», a voto finito «356 contro 44».
   // I tabellini generici erano numeri casuali tra il 52% e il 70%, scollegati dai seggi; il voto di
