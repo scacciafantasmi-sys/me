@@ -51012,6 +51012,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "7 dicembre 2026", m: "partito", t: "Area grigia: i gruppi che finanzi di nascosto", x: "Proposto da un giocatore. Nella pagina Partito, da quando sei in Parlamento, c'è la sezione riservata «Area grigia»: i gruppi clandestini della tua area politica (cellule armate e militanti di piazza di estrema sinistra o destra, indipendentisti, apparati deviati). Con i fondi neri crescono di forza e di fedeltà, e puoi commissionare azioni: scontri di piazza, sabotaggi, strategia della tensione, preparazione del golpe. Un gruppo armato preparato rende più probabile la riuscita del colpo di Stato e della rivolta contro un regime. Ma ogni versamento e ogni azione fa salire il rischio: giornalisti, Procura o servizi possono scoprirti, con un crollo nei sondaggi e l'area chiusa per un anno. E un gruppo forte ma poco fedele può agire da solo." },
     { d: "7 dicembre 2026", m: "carriera", t: "Delibere e mozioni: scegli categoria e budget", x: "Chiesto da un giocatore. In Carriera, da sindaco, assessore o consigliere comunale, quando scrivi un atto (ora lo trovi in cima alle schede Comune e Azioni, oltre che nel Profilo) scegli tu di che cosa parla (la categoria, che vale più del riconoscimento automatico del testo) e quanti soldi stanziare: scrivi la cifra o usa i tagli suggeriti in base agli abitanti, vedendo quanto c'è in cassa. Il budget è la spesa vera della pratica, conta come cifre e copertura nel voto, e più soldi danno effetti più forti sulla città. Se la cassa non basta o la cifra è sproporzionata l'atto passa più difficilmente, e se passa resta fermo finché non trovi i fondi. Il testo che stai scrivendo non si perde più cambiando tipo di atto." },
     { d: "5 dicembre 2026", m: "partito", t: "Mozioni: chi ha votato cosa, e altre correzioni", x: "Segnalazioni di un giocatore. Dopo il voto su una tua mozione vedi il tabellino coi seggi veri, cosa ha votato ogni partito e perché è passata o è stata respinta, come già per le leggi. Nei campi di testo con un limite (ideologia, carattere del leader, nomi) compare il contatore dei caratteri. Corretti tre errori: nel question time poteva comparire un codice interno al posto del nome del governo («dyn_coal_…»); due partiti nati in partita potevano avere lo stesso nome (i doppioni già presenti vengono distinti con un aggettivo); e aprendo una sezione in un'altra città questa poteva diventare la sede nazionale, che ora resta la città della prima sezione." },
     { d: "5 dicembre 2026", m: "partito", t: "Prima Repubblica: tema notte", x: "Chiesto da un giocatore: in Prima Repubblica puoi passare dalla carta di giornale d'epoca a un tema scuro, più riposante per gli occhi la sera. Il pulsante «🌙 Tema notte» è nel riquadro «Salva i tuoi progressi», accanto ad «Animazioni»; premilo di nuovo («☀️ Tema giorno») per tornare alla carta chiara. La scelta resta ricordata su questo dispositivo." },
@@ -59267,6 +59268,281 @@
   }
   var ddOrigRender = render;
   render = function () { try { dedupePartyNames(); } catch (e) {} return ddOrigRender.apply(this, arguments); };
+  // ---------- Area grigia: i gruppi che il partito finanzia di nascosto ----------
+  // Proposto da un giocatore: celle clandestine, milizie e apparati deviati da finanziare in segreto, per
+  // preparare un golpe o una guerra civile. Nella pagina Partito, da quando sei in Parlamento, la sezione
+  // «Area grigia» elenca i gruppi della tua area politica: con i fondi neri crescono di forza e di fedeltà,
+  // e puoi commissionare azioni (piazza, sabotaggi, strategia della tensione, preparazione del golpe). Ogni
+  // versamento e ogni azione fa salire il rischio: giornalisti, Procura o servizi possono scoprirti, con un
+  // crollo nei sondaggi e il partito sotto inchiesta. Un gruppo forte ma poco fedele può agire da solo.
+  // Un gruppo armato preparato rende più probabile la riuscita del golpe e della rivolta contro un regime.
+  var AGR_GROUPS = [
+    { id: "rossi", bloc: "sinistra", label: "Fronte Proletario Clandestino", art: "il", kind: "Cellule armate di estrema sinistra", armed: true },
+    { id: "autonomi", bloc: "sinistra", label: "Collettivi Rossi Autonomi", art: "i", kind: "Militanti di piazza dell'estrema sinistra", armed: false },
+    { id: "legione", bloc: "destra", label: "Legione Tricolore", art: "la", kind: "Milizia clandestina di estrema destra", armed: true },
+    { id: "squadre", bloc: "destra", label: "Squadre Nazionali d'Azione", art: "le", kind: "Militanti di piazza dell'estrema destra", armed: false },
+    { id: "indip", bloc: "regional", label: "Fronte Armato per l'Autonomia", art: "il", kind: "Indipendentisti armati", armed: true },
+    { id: "apparato", bloc: "tutti", label: "Rete «Ordine e Sicurezza»", art: "la", kind: "Apparati deviati: ufficiali e agenti infedeli", armed: true }
+  ];
+  var AGR_LEVELS = [
+    { cost: 0, label: "Niente", grow: 0, fed: -0.6, risk: 0 },
+    { cost: 5000, label: "5 mila/sett.", grow: 1.3, fed: 0.6, risk: 0.6 },
+    { cost: 15000, label: "15 mila/sett.", grow: 2.9, fed: 1.2, risk: 1.5 },
+    { cost: 40000, label: "40 mila/sett.", grow: 5.5, fed: 2, risk: 3 }
+  ];
+  var AGR_ACTIONS = {
+    piazza: { label: "Scontri di piazza", desc: "Cortei che degenerano: il governo appare debole.", min: 10, armed: false, risk: 4, cost: 2 },
+    sabotaggio: { label: "Sabotaggi", desc: "Linee ferroviarie, tralicci, depositi: danni all'economia.", min: 30, armed: true, risk: 9, cost: 4 },
+    tensione: { label: "Strategia della tensione", desc: "Attentati e paura: il paese chiede ordine.", min: 50, armed: true, risk: 15, cost: 6 },
+    prepara: { label: "Prepara il golpe o l'insurrezione", desc: "Armi, rifugi, uomini negli apparati: più probabilità di riuscita.", min: 60, armed: true, risk: 10, cost: 3 }
+  };
+  var AGR_ACTION_CD = 4, AGR_BAN_WEEKS = 52;
+  function agrState() {
+    if (!state.agr) state.agr = { g: {}, rischio: 0, log: [], banUntil: 0 };
+    return state.agr;
+  }
+  function agrUnlocked() {
+    var p = state.player;
+    if (!p || !p.formationComplete || !p.playerIsLeader) return false;
+    if (state.mode === "career" || state.mode === "president" || state.mode === "regional_president") return false;
+    if (state.regime && state.regime.isPlayer) return false;
+    return !!p.inParliament;
+  }
+  function agrGroupsFor() {
+    var p = state.player, bloc = COUP_BLOC_OF[p.family] || null, reg = p.family === "regionalista" || p.family === "meridionalista";
+    return AGR_GROUPS.filter(function (g) { return g.bloc === "tutti" || g.bloc === bloc || (g.bloc === "regional" && reg); });
+  }
+  function agrG(id) {
+    var A = agrState();
+    if (!A.g[id]) A.g[id] = { forza: 5 + localHash("agr:" + id) % 8, fedelta: 30, liv: 0, tot: 0, prep: 0, cd: 0 };
+    return A.g[id];
+  }
+  var AGR_DI = { il: "del", la: "della", le: "delle", i: "dei" };
+  function agrA(gd, cap) { var t = gd.art + " " + gd.label; return cap ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+  function agrDi(gd) { return AGR_DI[gd.art] + " " + gd.label; }
+  function agrBanned() { return state.turn < (agrState().banUntil || 0); }
+  function agrNote(txt) { var A = agrState(); A.log.unshift({ turn: state.turn, t: txt }); if (A.log.length > 12) A.log.length = 12; A.last = { turn: state.turn, t: txt }; }
+  function agrPublicNews(title, text) {
+    try { state.log.unshift({ week: state.turn, title: title, choiceLabel: "Cronaca", result: text, headlines: [], type: "cronaca" }); } catch (e) {}
+  }
+  // Bonus alla riuscita di golpe e rivolta: gruppi armati forti, fedeli e preparati.
+  function agrCoupBonus() {
+    if (!state.agr || !state.player) return 0;
+    var b = 0;
+    agrGroupsFor().forEach(function (gd) { if (!gd.armed) return; var g = state.agr.g[gd.id]; if (!g) return; b += (g.prep || 0) * (g.forza / 100) * (0.5 + g.fedelta / 200) * 0.14; });
+    return clamp(b, 0, 0.16);
+  }
+  function agrConsumePrep() { if (!state.agr) return; Object.keys(state.agr.g).forEach(function (id) { state.agr.g[id].prep = 0; }); }
+  function agrTick() {
+    if (!state.agr && !agrUnlocked()) return;
+    var A = agrState(), p = state.player;
+    if (!agrUnlocked() || agrBanned()) { Object.keys(A.g).forEach(function (id) { A.g[id].liv = 0; }); A.rischio = Math.max(0, (A.rischio || 0) - 1); return; }
+    var spent = 0;
+    agrGroupsFor().forEach(function (gd) {
+      var g = agrG(gd.id), L = AGR_LEVELS[g.liv] || AGR_LEVELS[0];
+      if (L.cost > 0 && (p.fondi || 0) < L.cost) { g.liv = 0; L = AGR_LEVELS[0]; agrNote("Fondi finiti: hai smesso di pagare " + agrA(gd) + "."); }
+      if (L.cost > 0) { p.fondi -= L.cost; g.tot += L.cost; spent += L.cost; }
+      g.forza = clamp(g.forza + (g.liv ? L.grow * (1 - g.forza / 115) : -0.4), 0, 100);
+      g.fedelta = clamp(g.fedelta + L.fed, 0, 100);
+      A.rischio = clamp((A.rischio || 0) + L.risk, 0, 100);
+    });
+    if (spent) { try { recordFondiLedger("Consulenze riservate", -spent); } catch (e) {} }
+    A.rischio = clamp(A.rischio - 0.4, 0, 100);
+    if (!A.pending) {
+      if (Math.random() < Math.max(0, A.rischio - 20) / 400) A.pending = { kind: "scoperta" };
+      else {
+        var rogue = agrGroupsFor().filter(function (gd) { var g = A.g[gd.id]; return gd.armed && g && g.forza > 65 && g.fedelta < 35; })[0];
+        if (rogue && Math.random() < 0.04) A.pending = { kind: "rogue", id: rogue.id };
+      }
+    }
+  }
+  function agrAct(id, act) {
+    var A = agrState(), p = state.player, gd = AGR_GROUPS.filter(function (x) { return x.id === id; })[0], a = AGR_ACTIONS[act], g = agrG(id);
+    if (!gd || !a || !agrUnlocked() || agrBanned()) return null;
+    if (a.armed && !gd.armed) return null;
+    if (g.forza < a.min || state.turn < (g.cd || 0)) return null;
+    g.cd = state.turn + AGR_ACTION_CD; g.forza = clamp(g.forza - a.cost, 0, 100);
+    A.rischio = clamp(A.rischio + a.risk * (g.fedelta < 40 ? 1.3 : 1), 0, 100);
+    var cp = state.countryProfile || {}, opp = p.parliamentRole !== "governo", city = UPRISING_CITIES[Math.floor(Math.random() * UPRISING_CITIES.length)];
+    var cg = function (d) { if (state.consensoGoverno !== undefined) state.consensoGoverno = clamp(state.consensoGoverno + d, 0, 100); };
+    var extreme = isExtremistFamily(p.family), txt;
+    if (act === "piazza") {
+      if (opp) cg(-rand(1, 2.5));
+      cp.sicurezza = clamp((cp.sicurezza || 5) - 0.15, 1, 10);
+      if (extreme) p.sondaggi = clamp(p.sondaggi + rand(0, 0.3), 0, playerPollCap());
+      txt = "A " + city + " un corteo " + agrDi(gd) + " degenera: vetrine rotte, auto bruciate, decine di fermati.";
+      agrPublicNews("Scontri a " + city, txt);
+    } else if (act === "sabotaggio") {
+      if (opp) cg(-rand(2, 4));
+      cp.economia = clamp((cp.economia || 5) - 0.25, 1, 10);
+      var hurt = Math.random() < 0.15;
+      if (hurt) { A.rischio = clamp(A.rischio + 8, 0, 100); p.reputazione = clamp(p.reputazione - 1, 0, 100); }
+      txt = "Sabotaggio vicino a " + city + ": " + pickText(["un traliccio dell'alta tensione abbattuto", "la linea ferroviaria interrotta per giorni", "un deposito di carburante in fiamme"]) + (hurt ? ", e un operaio ferito gravemente. Le indagini si allargano." : ". Nessun ferito.");
+      agrPublicNews("Sabotaggio a " + city, txt + " Rivendica " + agrA(gd) + ".");
+    } else if (act === "tensione") {
+      if (opp) cg(-rand(3, 6));
+      cp.sicurezza = clamp((cp.sicurezza || 5) - 0.6, 1, 10);
+      cp.felicita = clamp((cp.felicita || 5) - 0.3, 1, 10);
+      p.sondaggi = clamp(p.sondaggi + (extreme ? rand(0.3, 0.8) : -0.2), 0, playerPollCap());
+      txt = "Un ordigno esplode " + pickText(["in una stazione", "davanti a una banca", "su un treno regionale"]) + " a " + city + ". Il paese è sotto choc e chiede ordine. Nessuna rivendicazione chiara: le piste sono tante.";
+      agrPublicNews("Attentato a " + city, txt);
+    } else {
+      g.prep = clamp((g.prep || 0) + 0.34, 0, 1);
+      txt = agrA(gd, true) + " nasconde armi, prepara rifugi e recluta uomini negli apparati: preparazione al " + Math.round(g.prep * 100) + "%.";
+    }
+    agrNote(a.label + " — " + txt);
+    return txt;
+  }
+  function agrCut(id) {
+    var A = agrState(), gd = AGR_GROUPS.filter(function (x) { return x.id === id; })[0], g = agrG(id);
+    if (!gd) return null;
+    g.liv = 0; g.prep = 0; g.fedelta = clamp(g.fedelta - 30, 0, 100);
+    A.rischio = clamp(A.rischio - 10, 0, 100);
+    var talk = g.forza > 50 && Math.random() < 0.2;
+    if (talk) A.rischio = clamp(A.rischio + 25, 0, 100);
+    var txt = "Rompi ogni contatto con " + agrA(gd) + "." + (talk ? " Qualcuno, offeso, comincia a parlare troppo: il rischio sale." : " Per ora il silenzio regge.");
+    agrNote(txt);
+    return txt;
+  }
+  function agrSetLevel(id, liv) {
+    if (!agrUnlocked() || agrBanned()) return;
+    var g = agrG(id); g.liv = clamp(liv | 0, 0, AGR_LEVELS.length - 1);
+  }
+  function agrDismantle() {
+    var A = agrState();
+    Object.keys(A.g).forEach(function (id) { var g = A.g[id]; g.liv = 0; g.prep = 0; g.forza = Math.round(g.forza * 0.3); g.fedelta = 10; });
+    A.banUntil = state.turn + AGR_BAN_WEEKS;
+  }
+  function agrScopertaDossier() {
+    var A = agrState(), p = state.player;
+    var who = pickText(["Un'inchiesta di un settimanale", "La Procura antiterrorismo", "Un rapporto dei servizi finito sui giornali"]);
+    var funded = agrGroupsFor().filter(function (gd) { var g = A.g[gd.id]; return g && g.tot > 0; }).map(function (gd) { return agrA(gd); });
+    var tot = agrGroupsFor().reduce(function (s, gd) { var g = A.g[gd.id]; return s + (g ? g.tot : 0); }, 0);
+    var hold = clamp(0.2 + (1 - A.rischio / 100) * 0.35, 0.1, 0.5);
+    return { id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Scandalo", cat: "Giustizia", agrKind: "scoperta",
+      title: "Il partito finanziava i gruppi clandestini",
+      brief: who + " documenta versamenti per " + fmtEuro(tot) + " da conti vicini a " + p.name + (funded.length ? " verso " + funded.join(", ") : " verso gruppi clandestini") + ". I telegiornali aprono con la notizia, gli alleati prendono le distanze. Come reagisci?",
+      choices: [
+        { label: "Neghi tutto e parli di complotto", hint: "Regge con circa il " + Math.round(hold * 100) + "% di probabilità: altrimenti il crollo è durissimo", agrChoice: "nega", agrHold: hold, effects: {}, result: "" },
+        { label: "Scarichi il tesoriere: «ha fatto tutto da solo»", hint: "Un danno pesante ma contenuto", agrChoice: "tesoriere", effects: {}, result: "" },
+        { label: "Ammetti, chiedi scusa e rompi con i gruppi", hint: "Il danno più sicuro: la verità costa, ma chiude la storia", agrChoice: "ammetti", effects: {}, result: "" }
+      ] };
+  }
+  function agrRogueDossier(id) {
+    var gd = AGR_GROUPS.filter(function (x) { return x.id === id; })[0] || AGR_GROUPS[0];
+    var city = UPRISING_CITIES[Math.floor(Math.random() * UPRISING_CITIES.length)];
+    agrPublicNews("Attentato a " + city, agrA(gd, true) + " rivendica un attentato a " + city + ": diversi feriti.");
+    return { id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Area grigia", cat: "Sicurezza Nazionale", agrKind: "rogue", agrGroup: gd.id,
+      title: agrA(gd, true) + " ti sfugge di mano",
+      brief: "Senza chiedere niente a nessuno, " + agrA(gd) + " colpisce a " + city + ": un attentato con diversi feriti. Sono forti, li hai pagati tu, ma non ti obbediscono più. Gli inquirenti seguono i soldi.",
+      choices: [
+        { label: "Condanni l'attentato in pubblico e tagli i ponti", hint: "Il gruppo si indebolisce e il rischio sale poco", agrChoice: "condanna", effects: {}, result: "" },
+        { label: "Taci e continui a coprirli", hint: "Il gruppo resta tuo, il rischio sale molto", agrChoice: "copri", effects: {}, result: "" },
+        { label: "Fai arrivare i loro nomi ai servizi", hint: "Il gruppo viene smantellato; qualcuno potrebbe parlare di te", agrChoice: "consegna", effects: {}, result: "" }
+      ] };
+  }
+  function agrResolve(d, ch) {
+    var A = agrState(), p = state.player, txt = "", k = ch.agrChoice;
+    var cut = function (f) { p.sondaggi = Math.max(Math.min(0.3, p.sondaggi), p.sondaggi * (1 - f)); };
+    if (d.agrKind === "scoperta") {
+      if (k === "nega") {
+        if (Math.random() < (ch.agrHold || 0.3)) { cut(0.1); p.reputazione = clamp(p.reputazione - 4, 0, 100); txt = "La smentita regge: le prove vengono definite «ricostruzioni fantasiose». Ma il dubbio resta."; A.rischio = 10; A.banUntil = state.turn + 26; Object.keys(A.g).forEach(function (id) { A.g[id].liv = 0; }); }
+        else { cut(A.rischio > 85 ? 0.45 : 0.35); p.reputazione = clamp(p.reputazione - 15, 0, 100); txt = "Escono le ricevute e una registrazione: la smentita crolla. Il partito è travolto, la Procura indaga i vertici e si parla di sciogliere il partito."; agrDismantle(); A.banUntil = state.turn + AGR_BAN_WEEKS * 2; A.rischio = 0; }
+      } else if (k === "tesoriere") { cut(0.18); p.reputazione = clamp(p.reputazione - 8, 0, 100); txt = "Il tesoriere si dimette e si prende ogni colpa. Pochi ci credono, ma il partito sopravvive. I gruppi restano senza soldi."; agrDismantle(); A.rischio = 0; }
+      else { cut(0.25); p.reputazione = clamp(p.reputazione - 3, 0, 100); txt = "Ammetti tutto in conferenza stampa e rompi con i gruppi. Un terremoto nei sondaggi, ma la storia si chiude e qualcuno apprezza la franchezza."; agrDismantle(); A.rischio = 0; }
+      try { addDiaryEntry("Lo scandalo dei fondi neri", txt); } catch (e) {}
+    } else if (d.agrKind === "rogue") {
+      var g = agrG(d.agrGroup);
+      if (k === "condanna") { g.liv = 0; g.prep = 0; g.fedelta = 0; g.forza = Math.round(g.forza * 0.6); A.rischio = clamp(A.rischio + 5, 0, 100); p.reputazione = clamp(p.reputazione + 1, 0, 100); txt = "Condanni l'attentato senza esitare. Il gruppo, senza più soldi, si sfalda in parte."; }
+      else if (k === "copri") { A.rischio = clamp(A.rischio + 15, 0, 100); g.fedelta = clamp(g.fedelta + 10, 0, 100); txt = "Taci. Il gruppo resta forte e ti è un po' più legato, ma gli inquirenti si avvicinano."; }
+      else { g.liv = 0; g.prep = 0; g.forza = 0; g.fedelta = 0; A.rischio = clamp(A.rischio - 20, 0, 100); var talk = Math.random() < 0.3; if (talk) A.pending = { kind: "scoperta" }; txt = "Una soffiata ai servizi e il gruppo viene smantellato in una notte di arresti." + (talk ? " Ma uno degli arrestati comincia a parlare dei soldi..." : " Nessuno fa il tuo nome."); }
+    }
+    agrNote(txt);
+    return txt;
+  }
+  function agrHtml() {
+    var p = state.player;
+    if (!p || !p.formationComplete || state.mode === "career") return "";
+    var h = '<section aria-label="Area grigia"><details class="log"' + (state.agrOpen ? " open" : "") + ' data-agr-details="1"><summary>🕶️ Area grigia (riservato)<span>▾</span></summary>';
+    if (!agrUnlocked()) return h + '<p class="ci-hint">Si apre quando il tuo partito entra in Parlamento: lì arrivano i contatti con gruppi clandestini, milizie e apparati deviati.</p></details></section>';
+    var A = agrState(), risk = Math.round(A.rischio || 0), rc = risk >= 60 ? "var(--critical)" : risk >= 30 ? "var(--warning)" : "#4fe0a8";
+    h += '<p class="ci-hint">Fondi neri a gruppi clandestini della tua area. Più li paghi, più crescono di forza e di fedeltà. Le loro azioni indeboliscono il governo e un gruppo armato preparato rende più probabile la riuscita di un golpe o di una rivolta. Ma ogni versamento e ogni azione fa salire il rischio di essere scoperto.</p>' +
+      '<div style="margin:6px 0 10px"><div style="display:flex;justify-content:space-between;font-size:.85rem;font-weight:800"><span>Rischio di essere scoperto</span><span style="color:' + rc + '">' + risk + '/100</span></div><div style="height:8px;border-radius:99px;background:var(--panel-solid);overflow:hidden"><div style="height:100%;width:' + risk + '%;background:' + rc + '"></div></div>' +
+      '<p class="ci-hint" style="margin:4px 0 0">Bonus attuale a golpe e rivolta: +' + Math.round(agrCoupBonus() * 100) + '% · In cassa: ' + fmtEuro(p.fondi || 0) + "</p></div>";
+    if (agrBanned()) h += '<p class="ci-hint"><strong>Dopo lo scandalo nessuno vuole più i tuoi soldi: l\'area grigia si riapre tra ' + (A.banUntil - state.turn) + " settimane.</strong></p>";
+    if (A.last && state.turn - A.last.turn <= 1) h += '<p class="ci-hint" style="border-left:3px solid var(--accent);padding-left:8px">' + fxEsc(A.last.t) + "</p>";
+    agrGroupsFor().forEach(function (gd) {
+      var g = agrG(gd.id), wait = (g.cd || 0) - state.turn, dis = agrBanned();
+      h += '<div class="card" style="padding:10px 12px;margin:8px 0"><div style="font-weight:800">' + fxEsc(gd.label) + '</div><div class="ci-hint" style="margin:0 0 6px">' + fxEsc(gd.kind) + " · forza " + Math.round(g.forza) + " · fedeltà " + Math.round(g.fedelta) + (gd.armed ? " · preparazione " + Math.round((g.prep || 0) * 100) + "%" : "") + (g.tot ? " · finora " + fmtEuro(g.tot) : "") + "</div>" +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">' + AGR_LEVELS.map(function (L, i) { return '<button type="button" class="staff-btn" style="width:auto;min-height:auto;padding:5px 10px;font-size:.78rem' + (g.liv === i ? ";outline:2px solid var(--accent)" : "") + '" data-agr-fund="' + gd.id + ":" + i + '"' + (dis ? " disabled" : "") + ">" + L.label + "</button>"; }).join("") + "</div>" +
+        '<div class="option-grid">' + Object.keys(AGR_ACTIONS).filter(function (k) { return !AGR_ACTIONS[k].armed || gd.armed; }).map(function (k) {
+          var a = AGR_ACTIONS[k], why = dis ? "Area chiusa" : wait > 0 ? "Di nuovo tra " + wait + " sett." : g.forza < a.min ? "Serve forza " + a.min : "";
+          return '<button type="button" class="option-card" data-agr-act="' + gd.id + ":" + k + '"' + (why ? " disabled" : "") + '><span class="olabel">' + a.label + '</span><span class="odesc">' + (why || a.desc + " Rischio +" + a.risk + ".") + "</span></button>";
+        }).join("") + "</div>" +
+        (g.tot > 0 && !dis ? '<button type="button" class="save-bar-btn" style="margin-top:6px" data-agr-cut="' + gd.id + '">Rompi i contatti</button>' : "") + "</div>";
+    });
+    if (A.log.length) h += '<details class="log"><summary>Registro riservato (' + A.log.length + ')<span>▾</span></summary><ul class="enacted-policy-list">' + A.log.map(function (e) { return "<li>S" + e.turn + ": " + fxEsc(e.t) + "</li>"; }).join("") + "</ul></details>";
+    return h + "</details></section>";
+  }
+  (function () {
+    var pd = PAGE_DEFS.filter(function (d) { return d.id === "partito"; })[0];
+    if (!pd) return;
+    var orig = pd.render;
+    pd.render = function () { var h = orig.apply(this, arguments), x = ""; try { x = agrHtml(); } catch (e) { if (window.console) console.error(e); } return h + x; };
+  })();
+  var agrOrigAdvance = advanceTurnLogic;
+  advanceTurnLogic = async function () {
+    try { agrTick(); } catch (e) { if (window.console) console.error(e); }
+    return agrOrigAdvance.apply(this, arguments);
+  };
+  var agrOrigEngage = engageDueDossier;
+  engageDueDossier = function () {
+    try {
+      var A = state.agr;
+      if (A && A.pending && agrUnlocked()) {
+        var pd = A.pending; A.pending = null;
+        state.aiDynamicDossier = pd.kind === "rogue" ? agrRogueDossier(pd.id) : agrScopertaDossier();
+        state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true;
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return agrOrigEngage.apply(this, arguments);
+  };
+  var agrOrigChoice = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    var out = null;
+    if (choice && choice.agrChoice && dossier && dossier.agrKind) { try { out = agrResolve(dossier, choice); choice.result = out; } catch (e) { if (window.console) console.error(e); } }
+    var r = agrOrigChoice.apply(this, arguments);
+    if (out) { try { if (state.resultData && !state.resultData.resultText) state.resultData.resultText = out; } catch (e) {} }
+    return r;
+  };
+  var agrOrigCoupChance = coupSuccessChance;
+  coupSuccessChance = function (plan, acceptedIds) {
+    var base = agrOrigCoupChance.apply(this, arguments), b = 0;
+    try { b = agrCoupBonus(); } catch (e) {}
+    return b ? clamp(base + b, 0.05, 0.5) : base;
+  };
+  var agrOrigCivil = civilWarSuccessProbability;
+  civilWarSuccessProbability = function () {
+    var base = agrOrigCivil.apply(this, arguments), b = 0;
+    try { b = agrCoupBonus() * 1.2; } catch (e) {}
+    return b ? clamp(base + b, 0.05, 0.8) : base;
+  };
+  var agrOrigExecCoup = executeCoup;
+  executeCoup = function () { var r = agrOrigExecCoup.apply(this, arguments); try { agrConsumePrep(); } catch (e) {} return r; };
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target : null;
+    if (!t || !state.player || state.mode === "career") return;
+    var sm = t.closest("[data-agr-details] > summary");
+    if (sm) { setTimeout(function () { var dd = sm.parentNode; state.agrOpen = !!(dd && dd.open); }, 0); return; }
+    var b = t.closest("[data-agr-fund],[data-agr-act],[data-agr-cut]");
+    if (!b || b.disabled) return;
+    state.agrOpen = true;
+    if (b.hasAttribute("data-agr-fund")) { var f = b.getAttribute("data-agr-fund").split(":"); agrSetLevel(f[0], +f[1]); showSaveStatus("Finanziamento aggiornato: si paga ogni settimana."); }
+    else if (b.hasAttribute("data-agr-act")) { var q = b.getAttribute("data-agr-act").split(":"); var r = agrAct(q[0], q[1]); if (r) showSaveStatus(r); }
+    else { var c = agrCut(b.getAttribute("data-agr-cut")); if (c) showSaveStatus(c); }
+    save(); render();
+  });
+
   // ---------- Voti in Aula: numeri coerenti con i seggi veri ----------
   // Segnalato da un giocatore: prima del voto si leggeva «224 contro 186», a voto finito «356 contro 44».
   // I tabellini generici erano numeri casuali tra il 52% e il 70%, scollegati dai seggi; il voto di
