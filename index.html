@@ -38113,6 +38113,39 @@
     });
     state.interrPromises = keep;
   }
+  // ---------- Atti di Carriera: categoria e budget scelti dal giocatore ----------
+  // Richiesto dall'autore: da sindaco, assessore o consigliere comunale, quando scrivi una delibera, una
+  // mozione o un'ordinanza devi poter scegliere tu di che cosa parla (la categoria) e soprattutto quanti
+  // soldi stanziare. La categoria scelta vale più del riconoscimento automatico del testo; il budget è la
+  // spesa vera della pratica (si paga dalla cassa del Comune quando si impegnano i fondi), conta come
+  // «cifre» e «copertura» nella valutazione, e un intervento più ricco ha effetti più forti sulla città.
+  // Se la cassa non basta, o la cifra è sproporzionata per il Comune, in aula te lo fanno notare.
+  var CAREER_COMUNE_NO_TOPICS = ["difesa", "giustizia"];
+  function careerActTopicChoices(c) {
+    return CAREER_TOPICS.filter(function (t) { return !careerIsComuneRole(c) || CAREER_COMUNE_NO_TOPICS.indexOf(t.id) === -1; });
+  }
+  function careerActBudgetApplies(c, kind) {
+    if (!careerIsComuneRole(c)) return false;
+    var kid = kind ? kind.id : null;
+    return kid !== "interrogazione" && kid !== "ordinanza";
+  }
+  // Tagli suggeriti in base agli abitanti: da un intervento di quartiere a un'opera per tutta la città.
+  function careerActBudgetPresets(F) {
+    var pop = F ? F.pop : 40000, round = function (v) { var m = v >= 1e6 ? 1e5 : v >= 1e5 ? 1e4 : 1e3; return Math.max(1000, Math.round(v / m) * m); };
+    return [0, round(pop * 1), round(pop * 4), round(pop * 12), round(pop * 35)];
+  }
+  function careerActBudgetInfo(c, kind) {
+    if (!careerActBudgetApplies(c, kind)) return null;
+    var v = c.actBudget;
+    if (v === undefined || v === null || v === "" || isNaN(+v)) return null;
+    v = Math.max(0, Math.round(+v));
+    var L = null, F = null;
+    try { L = localCurrent(c); F = L && L.kind === "comune" ? cfinEnsure(c, L) : null; } catch (e) {}
+    var pop = F ? F.pop : 40000, cassa = F ? F.cassa : pop * 60;
+    var perCap = v / pop;
+    var bm = v === 0 ? 0.7 : clamp(0.65 + 0.35 * Math.sqrt(perCap / 3), 0.75, 2.2);
+    return { amount: v, cassa: cassa, pop: pop, perCap: perCap, bm: Math.round(bm * 100) / 100, covered: v === 0 || cassa >= v, heavy: perCap > 45 };
+  }
   function careerProposeAct(c, text) {
     var label = careerActLabel(c);
     if (!label) return;
@@ -38121,8 +38154,11 @@
     var kind = careerActKind(c);
     if (kind) label = kind.label;
     var cls = classifyStatement(text);
-    var ctop = careerClassifyText(text);
+    var selTop = c.actTopic ? careerTopicById(c.actTopic) : null;
+    if (selTop && careerActTopicChoices(c).indexOf(selTop) === -1) selTop = null;
+    var ctop = selTop || careerClassifyText(text);
     if (ctop) cls.topicLabel = ctop.label;
+    var bud = careerActBudgetInfo(c, kind);
     var t = text.toLowerCase();
     var demagogic = CAREER_DEMAGOGIC_ADULT.some(function (k) { return t.indexOf(k) !== -1; });
     var ideo = { left: 0, right: 0, center: 0 };
@@ -38133,13 +38169,14 @@
     var hasDeadline = /(entro|da (gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)|dal \d|mesi|settiman|anno|anni|giorni)/.test(t);
     var hasCover = /(copert|dal bilancio|dai risparmi|fondi europei|pnrr|tassa di soggiorno|avanzo|risparmi|finanziat|coperto|sanzioni|bando)/.test(t);
     var hasAction = /(istitui|finanzia|stanzia|modifica|abroga|introduce|prevede|impegna|rifare|apre|aprire|assume|costruire|ridurre|aumentare|vietare|stop)/.test(t);
+    if (bud && bud.amount > 0) { hasNumber = true; hasCover = bud.covered; hasAction = true; }
     var concrete = hasNumber || hasAction;
     var outOfScope = careerIsComuneRole(c) && CAREER_COMUNE_OUT_OF_SCOPE.some(function (k) { return t.indexOf(k) !== -1; });
     var base = { consigliere_comunale: 0.3, assessore: 0.6, sindaco: 0.65, consigliere_regionale: 0.25, presidente_regione: 0.6, deputato: careerPartyInGov(c) ? 0.3 : 0.08, ministro: 0.55, eurodeputato: 0.2, presidente_consiglio: 0.6 }[c.office ? c.office.id : ""];
     if (base === undefined) base = { sindacato: 0.35 + c.track.rank * 0.04, militare: 0.2 + c.track.rank * 0.05, magistratura: 0.25 + (c.csm ? 0.2 : 0), carcere: 0.45 + c.track.rank * 0.04, avvocato: 0.5 }[c.track.id];
     if (base === undefined && c.track) base = (CAREER_TRACK_ACT_BASE[c.track.id] || 0.4) + c.track.rank * 0.04;
     if (c.office && c.office.id === "consigliere_comunale") base += careerCityMajority(c) ? 0.12 : -0.08;
-    var chance = clamp(base + (kind ? kind.bonus : 0) + c.rete / 350 + (hasNumber ? 0.05 : 0) + (hasDeadline ? 0.05 : 0) + (hasCover ? 0.07 : 0) + (concrete ? 0.03 : -0.08) - (demagogic ? 0.2 : 0) - (outOfScope ? 0.3 : 0) + fit * 0.03 + (c.intelletto - 50) / 400 + (c.office && c.office.id === "ministro" ? c.intelletto / 500 : 0), 0.03, 0.92);
+    var chance = clamp(base + (kind ? kind.bonus : 0) + c.rete / 350 + (hasNumber ? 0.05 : 0) + (hasDeadline ? 0.05 : 0) + (hasCover ? 0.07 : 0) + (concrete ? 0.03 : -0.08) - (demagogic ? 0.2 : 0) - (outOfScope ? 0.3 : 0) + fit * 0.03 + (c.intelletto - 50) / 400 + (c.office && c.office.id === "ministro" ? c.intelletto / 500 : 0) - (bud && !bud.covered ? 0.12 : 0) - (bud && bud.heavy ? 0.07 : 0), 0.03, 0.92);
     var passed = Math.random() < chance;
     c.attoTurn = state.turn;
     var isQuestion = kind && kind.id === "interrogazione";
@@ -38154,20 +38191,26 @@
     var checks = [
       [hasNumber, hasNumber ? "Ci sono cifre precise" : "Mancano cifre: quanto costa, quanti, quanto?"],
       [hasDeadline, hasDeadline ? "C'è una scadenza" : "Manca una scadenza (entro quando?)"],
-      [hasCover, hasCover ? "Dici dove prendere i soldi" : "Manca la copertura: da dove arrivano i soldi?"],
+      bud && bud.amount > 0
+        ? [bud.covered, bud.covered ? "Stanziati " + cfinEuro(bud.amount) + " dal bilancio comunale (in cassa " + cfinEuro(bud.cassa) + ")" : "In cassa ci sono " + cfinEuro(bud.cassa) + ": per " + cfinEuro(bud.amount) + " servono più entrate o un mutuo"]
+        : bud ? [true, "Nessuna spesa: costa poco, ma l'effetto sarà più debole"]
+        : [hasCover, hasCover ? "Dici dove prendere i soldi" : "Manca la copertura: da dove arrivano i soldi?"],
       [!outOfScope, outOfScope ? "Fuori dalle competenze del Comune: in aula te lo fanno notare" : "È nelle competenze del tuo ruolo"],
       [fit >= 0, fit > 0 ? "Coerente con la linea del tuo partito" : fit < 0 ? "Il tuo partito la considera fuori linea" : "Neutra rispetto alla linea del partito"],
       [!demagogic, demagogic ? "Suona come propaganda: promessa irrealizzabile" : "Credibile, non propaganda"]
     ];
+    if (bud && bud.heavy) checks.push([false, "Cifra enorme per un Comune di " + bud.pop.toLocaleString("it-IT") + " abitanti (" + Math.round(bud.perCap) + " € a testa): molti la giudicano sproporzionata"]);
+    if (selTop) checks.unshift([true, "Categoria scelta da te: " + selTop.label]);
     var tally = careerIsComuneRole(c) && !isQuestion && !(kind && (kind.id === "delibera" || kind.id === "ordinanza" || kind.id === "delibera_sindaco")) ? careerCouncilTally(passed) : null;
     var interrAnswer = null;
     if (isQuestion) { try { interrAnswer = careerInterrogationAnswer(c, text, cls.topicLabel, null, passed); } catch (qErr) { if (window.console) console.error(qErr); } }
-    c.lastAtto = { turn: state.turn, label: label, text: text, passed: passed, verdict: verdict, checks: checks, tally: tally, answer: interrAnswer, topic: cls.topicLabel, topicId: ctop ? ctop.id : null, chance: Math.round(chance * 100) };
+    c.lastAtto = { turn: state.turn, label: label, text: text, passed: passed, verdict: verdict, checks: checks, tally: tally, answer: interrAnswer, topic: cls.topicLabel, topicId: ctop ? ctop.id : null, chance: Math.round(chance * 100), budget: bud ? bud.amount : null };
     c.atti.unshift({ turn: state.turn, label: label, text: text, topic: cls.topicLabel, topicId: ctop ? ctop.id : null, passed: passed });
-    try { localRecordOwnAct(c, label, text, cls.topicLabel, passed, tally, ctop ? ctop.id : null); } catch (lErr) { if (window.console) console.error(lErr); }
+    try { localRecordOwnAct(c, label, text, cls.topicLabel, passed, tally, ctop ? ctop.id : null, bud); } catch (lErr) { if (window.console) console.error(lErr); }
     if (c.atti.length > 12) c.atti.length = 12;
     addCareerDiaryEntry(label, "«" + text.slice(0, 100) + (text.length > 100 ? "…" : "") + "» (" + cls.topicLabel.toLowerCase() + "): " + verdict + (tally ? " (" + tally + ")" : "") + "." + (demagogic ? " In molti la definiscono pura propaganda." : "") + (outOfScope ? " Più di un collega ti ricorda che non è materia del Comune." : "") + (fit < 0 ? " Il tuo partito non ha gradito." : ""));
     showSaveStatus(label + ": " + verdict + ".", !passed);
+    c.actDraft = ""; c.actBudget = null;
   }
   // --- Offerte, indagini, sfiducia: i dossier speciali della vita adulta ---
   // Richiesto da un giocatore: da segretario/a regionale in su il partito ti considera un nome da
@@ -39427,9 +39470,10 @@
     var delay = function (k, v, weeks) { if (!historic) { if (!L.fx) L.fx = []; L.fx.push({ k: k, left: v, weeks: weeks, per: v / weeks, act: a.turn + "|" + a.title }); } later.push(localFmt(L, k, v) + " entro " + (weeks >= 48 ? "un anno" : Math.round(weeks / 4.3) + " mesi")); };
     if (a.passed) {
       if (side) apply(side, -rand(0.15, 0.4));
-      apply(a.metric, rand(0.05, 0.2));
+      var bm = a.bm || 1;
+      apply(a.metric, rand(0.05, 0.2) * bm);
       var q = Math.random() < (a.own ? 0.1 : 0.17) ? -1 : 1;
-      delay(a.metric, q * rand(0.3, 0.75) * (a.own ? 1.2 : 1), 26 + Math.floor(rand(0, 27)));
+      delay(a.metric, q * rand(0.3, 0.75) * (a.own ? 1.2 : 1) * (q > 0 ? bm : 1), 26 + Math.floor(rand(0, 27)));
       if (q < 0) a.flop = true;
     } else {
       if (/bilancio di previsione/i.test(a.title)) { apply("bilancio", -rand(0.4, 0.8)); apply("gradimento", -rand(0.3, 0.6)); }
@@ -39472,10 +39516,11 @@
     });
   }
   // i tuoi atti (mozioni, delibere, ordinanze, proposte di legge regionale)
-  function localRecordOwnAct(c, label, text, topic, passed, tally, topicId) {
+  function localRecordOwnAct(c, label, text, topic, passed, tally, topicId, bud) {
     var L = localCurrent(c); if (!L) return;
     var m = localMetricFromTopic(L, (topic || "") + " " + text, topicId);
     var a = { turn: state.turn, title: label + ": «" + text.slice(0, 90) + (text.length > 90 ? "…" : "") + "»", metric: m, by: "Tu", own: true, passed: passed, tally: tally || "" };
+    if (bud) { a.budget = bud.amount; a.bm = bud.bm; }
     localConsequences(L, a, null, false);
     L.atti.push(a);
   }
@@ -39750,7 +39795,7 @@
     var F = L.kind === "comune" ? cfinEnsure(c, L) : null;
     var reg = L.kind === "regione";
     var P = { id: state.turn + ":" + L.pratiche.length, act: a.turn + "|" + a.title, title: a.title, metric: a.metric, kind: kindId, start: state.turn, stage: 0, status: "in_corso", n: cpraNum(L), year: localYear(state.turn),
-      ufficio: (reg ? "Direzione " : "Settore ") + (CFIN_UFFICI[a.metric] || "Affari generali"), cost: reg ? 0 : (kindId === "ordinanza" ? 0 : cpraCost(text, F)), log: [] };
+      ufficio: (reg ? "Direzione " : "Settore ") + (CFIN_UFFICI[a.metric] || "Affari generali"), cost: reg ? 0 : (kindId === "ordinanza" ? 0 : (a.budget !== undefined && a.budget !== null ? a.budget : cpraCost(text, F))), log: [] };
     var docName = reg ? "Legge regionale" : kindId === "ordinanza" ? "Ordinanza sindacale" : kindId === "mozione" ? "Mozione" : kindId === "odg" ? "Ordine del giorno" : viaCouncil ? "Delibera di Consiglio" : "Delibera di Giunta";
     P.doc = docName + " n. " + P.n + "/" + P.year;
     if (kindId === "mozione" || kindId === "odg") {
@@ -40260,10 +40305,11 @@
         '<p style="margin:0 0 4px;font:800 .7rem JetBrains Mono,monospace;letter-spacing:.08em;color:var(--accent)">✍️ ATTO SCRITTO DA TE · ' + fxEsc(roleTitle.toUpperCase()) + '</p>' +
         '<h3 style="margin:0 0 6px">' + (kindSel ? kindSel.label : actLabel) + '</h3>';
       if (kinds && kinds.length > 1) html += '<div class="option-grid">' + kinds.map(function (k) { return '<button type="button" class="option-card' + (k.id === kindSel.id ? " selected" : "") + '" data-career-act-kind="' + k.id + '"><span class="olabel">' + k.label + '</span><span class="odesc">' + k.desc + '</span></button>'; }).join("") + '</div>';
+      try { html += careerActSetupHtml(c, kindSel); } catch (sErr) { if (window.console) console.error(sErr); }
       html += '<p class="ci-hint">Scrivi tu il testo. Per farlo passare conta:</p><ul class="ci-hint" style="margin:0 0 6px;padding-left:1.1rem"><li><strong>cifre</strong> (quanto, quanti)</li><li><strong>una scadenza</strong> (entro quando)</li><li><strong>la copertura</strong> (da dove arrivano i soldi)</li><li><strong>le competenze del ruolo</strong>' + (careerIsComuneRole(c) ? " (il Comune non decide su pensioni, guerre o tasse nazionali)" : "") + '</li><li>la coerenza con la tua linea; le promesse irrealizzabili sono propaganda.</li></ul>' +
         (careerIsComuneRole(c) && c.office.id === "consigliere_comunale" ? '<p class="ci-hint">In Consiglio sei ' + (careerCityMajority(c) ? "in <strong>maggioranza</strong>: è più facile far passare i tuoi atti." : "all'<strong>opposizione</strong>: servirà convincere qualcuno della maggioranza.") + '</p>' : "") +
         (wait > 0 ? '<p class="ci-hint"><strong>Puoi presentarne un altro tra ' + wait + " settiman" + (wait === 1 ? "a" : "e") + '.</strong></p>' : "") +
-        '<div class="field"><textarea id="career-act-input" class="autogrow-textarea" rows="3" placeholder="' + fxEsc(CAREER_ACT_EXAMPLES[c.office ? c.office.id : ""] || "Es. Stanziare 2 milioni di euro entro marzo per rifare le scuole del quartiere nord") + '"></textarea></div>' +
+        '<div class="field"><label class="field-label" for="career-act-input">Il testo dell\'atto</label><textarea id="career-act-input" class="autogrow-textarea" rows="3" placeholder="' + fxEsc(CAREER_ACT_EXAMPLES[c.office ? c.office.id : ""] || "Es. Stanziare 2 milioni di euro entro marzo per rifare le scuole del quartiere nord") + '">' + fxEsc(c.actDraft || "") + '</textarea></div>' +
         '<div class="choices"><button type="button" class="choice-btn" id="career-act-btn"' + (wait > 0 ? " disabled" : "") + '><span class="clabel">Presenta ' + (kindSel ? kindSel.label.toLowerCase() : "l'atto") + '</span></button></div>';
       var la = c.lastAtto;
       if (la && (state.turn - la.turn <= 6 || (la.pratica && state.turn - la.turn <= 30))) {
@@ -40272,13 +40318,45 @@
           (la.tally ? '<p class="ci-hint" style="margin:2px 0 0">Voto in aula: ' + la.tally + '</p>' : "") +
           (la.answer ? '<p class="ci-hint" style="margin:2px 0 0"><strong>La risposta in aula:</strong> ' + fxEsc(la.answer) + '</p>' : "") +
           (la.presa ? (function () { var P = null; try { P = cpraForLastAtto(c); } catch (e) {} return '<p class="ci-hint" style="margin:4px 0 0">📌 <strong>' + (P ? "Stato della pratica: " : "") + '</strong>' + (P ? cpraStatusChip(P) + " " + fxEsc(P.last || "") : fxEsc(la.presa)) + (P ? ' <em>(' + fxEsc(P.doc) + " · " + fxEsc(P.ufficio) + ")</em>" : "") + (P ? "<br>Segui tutte le fasi nella scheda «" + (localCurrent(c) && localCurrent(c).kind === "regione" ? "Regione" : "Comune") + "», sezione «Cosa sta facendo»." : "") + "</p>"; })() : "") +
-          '<p class="ci-hint" style="margin:4px 0 2px">«' + fxEsc(la.text.slice(0, 160)) + (la.text.length > 160 ? "…" : "") + '» · tema: ' + fxEsc(String(la.topic || "").toLowerCase()) + '</p>' +
+          '<p class="ci-hint" style="margin:4px 0 2px">«' + fxEsc(la.text.slice(0, 160)) + (la.text.length > 160 ? "…" : "") + '» · tema: ' + fxEsc(String(la.topic || "").toLowerCase()) + (la.budget ? " · budget " + cfinEuro(la.budget) : la.budget === 0 ? " · senza spesa" : "") + '</p>' +
           '<ul style="margin:4px 0 0;padding-left:0;list-style:none">' + la.checks.map(function (k) { return '<li style="font-size:.85rem">' + (k[0] ? "✅ " : "⚠️ ") + fxEsc(k[1]) + "</li>"; }).join("") + '</ul></div>';
       }
       if (c.atti.length) html += '<ul class="enacted-policy-list">' + c.atti.slice(0, 6).map(function (a) { return "<li>" + (a.passed ? "✔ " : "✖ ") + a.label + " (S" + a.turn + "): " + a.text.replace(/</g, "&lt;").slice(0, 140) + "</li>"; }).join("") + "</ul>";
       html += "</section>";
     }
     return html;
+  }
+  function careerActSetupHtml(c, kindSel) {
+    var topics = careerActTopicChoices(c), sel = c.actTopic || "";
+    var h = '<div class="field" style="margin-top:10px"><label class="field-label" for="career-act-topic">Di che cosa parla (categoria)</label>' +
+      '<select id="career-act-topic" style="width:100%;padding:.6rem;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:inherit;font:inherit"><option value="">Lo capisce l\'aula dal testo</option>' +
+      topics.map(function (t) { return '<option value="' + t.id + '"' + (t.id === sel ? " selected" : "") + ">" + fxEsc(t.label) + "</option>"; }).join("") + "</select>" +
+      '<p class="field-hint">Scegliendola tu, l\'atto finisce nel settore giusto del Comune e sulla valutazione giusta della scheda.</p></div>';
+    if (!careerActBudgetApplies(c, kindSel)) {
+      if (careerIsComuneRole(c) && kindSel && kindSel.id === "ordinanza") h += '<p class="ci-hint">Un\'ordinanza non stanzia soldi: è un ordine immediato. Per spendere scegli la delibera di Giunta.</p>';
+      return h;
+    }
+    var L = null, F = null;
+    try { L = localCurrent(c); F = L && L.kind === "comune" ? cfinEnsure(c, L) : null; } catch (e) {}
+    var cur = c.actBudget, has = !(cur === undefined || cur === null || cur === "" || isNaN(+cur));
+    var info = has ? careerActBudgetInfo(c, kindSel) : null;
+    var verb = kindSel && (kindSel.id === "mozione" || kindSel.id === "odg") ? "chiedi alla Giunta di stanziare" : "stanzi";
+    h += '<div class="field"><label class="field-label" for="career-act-budget">Budget: quanto ' + verb + ' (euro)</label>' +
+      '<input type="number" id="career-act-budget" style="width:100%;padding:.6rem;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:inherit;font:inherit" min="0" step="1000" inputmode="numeric" placeholder="Es. 150000" value="' + (has ? Math.round(+cur) : "") + '">' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + careerActBudgetPresets(F).map(function (v) {
+        var on = has && Math.round(+cur) === v;
+        return '<button type="button" class="staff-btn" style="width:auto;min-height:auto;padding:5px 10px;font-size:.8rem' + (on ? ";outline:2px solid var(--accent)" : "") + '" data-career-act-budget="' + v + '">' + (v === 0 ? "Nessuna spesa" : cfinEuro(v)) + "</button>";
+      }).join("") + "</div>" +
+      '<p class="field-hint" id="career-act-budget-hint">' + careerActBudgetHint(c, kindSel, F, info) + "</p></div>";
+    return h;
+  }
+  function careerActBudgetHint(c, kindSel, F, info) {
+    var base = F ? "In cassa il Comune ha " + cfinEuro(F.cassa) + " (" + F.pop.toLocaleString("it-IT") + " abitanti). " : "";
+    if (!info) return base + "Lascia vuoto per far valere le cifre scritte nel testo. Più soldi = effetti più forti, ma se la cassa non basta o la cifra è sproporzionata l'atto passa più difficilmente.";
+    if (info.amount === 0) return base + "Senza spesa: più facile da far passare, ma l'effetto sulla città sarà debole.";
+    var pct = Math.round((info.bm - 1) * 100);
+    return base + cfinEuro(info.amount) + " = " + (info.perCap < 1 ? "meno di 1 €" : Math.round(info.perCap) + " €") + " per abitante · effetto " + (pct >= 0 ? "+" : "−") + Math.abs(pct) + "% rispetto a un intervento medio" +
+      (!info.covered ? '. <strong style="color:var(--critical)">La cassa non basta: in aula te lo fanno notare, e se passa la pratica resta ferma finché non trovi i soldi.</strong>' : info.heavy ? '. <strong style="color:var(--warning)">Cifra sproporzionata per questo Comune.</strong>' : ".");
   }
   function renderCareerAdultParty(c) {
     var html = "";
@@ -40739,7 +40817,20 @@
     });
     on("[data-career-campaign]", function (btn) { careerCampaignAction(c, btn.getAttribute("data-career-campaign")); rerender(); });
     byId("career-act-btn", function () { careerProposeAct(c, (document.getElementById("career-act-input").value || "").trim()); rerender(); });
-    app.querySelectorAll("[data-career-act-kind]").forEach(function (btn) { btn.addEventListener("click", function () { c.actKind = btn.getAttribute("data-career-act-kind"); rerender(); }); });
+    app.querySelectorAll("[data-career-act-kind]").forEach(function (btn) { btn.addEventListener("click", function () { var ta0 = document.getElementById("career-act-input"); if (ta0) c.actDraft = ta0.value; c.actKind = btn.getAttribute("data-career-act-kind"); rerender(); }); });
+    (function () {
+      var ta = document.getElementById("career-act-input"), ts = document.getElementById("career-act-topic"), bi = document.getElementById("career-act-budget");
+      if (ta) ta.addEventListener("input", function () { c.actDraft = ta.value; });
+      if (ts) ts.addEventListener("change", function () { c.actTopic = ts.value || null; save(); });
+      if (bi) bi.addEventListener("input", function () {
+        c.actBudget = bi.value === "" ? null : Math.max(0, Math.round(+bi.value || 0));
+        var hint = document.getElementById("career-act-budget-hint"), ks = careerActKind(c), F = null;
+        try { var L = localCurrent(c); F = L && L.kind === "comune" ? cfinEnsure(c, L) : null; } catch (e) {}
+        if (hint) hint.innerHTML = careerActBudgetHint(c, ks, F, careerActBudgetInfo(c, ks));
+        app.querySelectorAll("[data-career-act-budget]").forEach(function (x) { x.style.outline = c.actBudget !== null && +x.getAttribute("data-career-act-budget") === c.actBudget ? "2px solid var(--accent)" : ""; });
+      });
+      on("[data-career-act-budget]", function (btn) { if (ta) c.actDraft = ta.value; c.actBudget = +btn.getAttribute("data-career-act-budget"); rerender(); });
+    })();
     on("[data-career-adult-join]", function (btn) { var p = activeParties().filter(function (x) { return x.id === btn.getAttribute("data-career-adult-join"); })[0]; if (p) careerJoinParty(c, p); rerender(); });
     byId("career-leave-party-btn", function () { careerLeaveParty(c); rerender(); });
     on("[data-career-corrente]", function (btn) { careerJoinCurrent(c, btn.getAttribute("data-career-corrente")); rerender(); });
@@ -50911,6 +51002,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "7 dicembre 2026", m: "carriera", t: "Delibere e mozioni: scegli categoria e budget", x: "Chiesto da un giocatore. In Carriera, da sindaco, assessore o consigliere comunale, quando scrivi un atto scegli tu di che cosa parla (la categoria, che vale più del riconoscimento automatico del testo) e quanti soldi stanziare: scrivi la cifra o usa i tagli suggeriti in base agli abitanti, vedendo quanto c'è in cassa. Il budget è la spesa vera della pratica, conta come cifre e copertura nel voto, e più soldi danno effetti più forti sulla città. Se la cassa non basta o la cifra è sproporzionata l'atto passa più difficilmente, e se passa resta fermo finché non trovi i fondi. Il testo che stai scrivendo non si perde più cambiando tipo di atto." },
     { d: "5 dicembre 2026", m: "partito", t: "Mozioni: chi ha votato cosa, e altre correzioni", x: "Segnalazioni di un giocatore. Dopo il voto su una tua mozione vedi il tabellino coi seggi veri, cosa ha votato ogni partito e perché è passata o è stata respinta, come già per le leggi. Nei campi di testo con un limite (ideologia, carattere del leader, nomi) compare il contatore dei caratteri. Corretti tre errori: nel question time poteva comparire un codice interno al posto del nome del governo («dyn_coal_…»); due partiti nati in partita potevano avere lo stesso nome (i doppioni già presenti vengono distinti con un aggettivo); e aprendo una sezione in un'altra città questa poteva diventare la sede nazionale, che ora resta la città della prima sezione." },
     { d: "5 dicembre 2026", m: "partito", t: "Prima Repubblica: tema notte", x: "Chiesto da un giocatore: in Prima Repubblica puoi passare dalla carta di giornale d'epoca a un tema scuro, più riposante per gli occhi la sera. Il pulsante «🌙 Tema notte» è nel riquadro «Salva i tuoi progressi», accanto ad «Animazioni»; premilo di nuovo («☀️ Tema giorno») per tornare alla carta chiara. La scelta resta ricordata su questo dispositivo." },
     { d: "5 dicembre 2026", m: "partito", t: "Regimi, alleanze di centro e soglia di sbarramento", x: "Tre segnalazioni dei giocatori. I regimi ora reggono o cadono in base alla felicità del paese: con la popolazione contenta (6/10 o più) la piazza non si solleva, e rivolte, golpe e interventi esterni hanno molte più probabilità di riuscire contro un regime odiato che contro uno con il paese dalla sua. I partiti di centro (Liberale e Riformista, europeisti, tecnoprogressisti, cattolici: per esempio +Europa o Italia Viva) alle elezioni possono scegliere sia il Centrodestra sia il Campo Largo. E la soglia di sbarramento vale anche dentro le coalizioni, come nella legge reale: se la coalizione supera la soglia ma la tua lista resta sotto il 3%, i tuoi voti contano per la coalizione ma non eleggi nessuno; la schermata del voto ora lo spiega, e dice anche quando la coalizione non ha superato la sua soglia." },
