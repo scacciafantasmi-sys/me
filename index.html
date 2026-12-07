@@ -25860,8 +25860,8 @@
     var topic = p.pendingLegge;
     p.pendingLegge = null;
     // L'esito nasce dai seggi dei gruppi (vedi lawVoteResolve); sotto un regime resta il vecchio calcolo.
-    var lawVoteRes = state.regime ? null : lawVoteResolve(lawFromPending(topic), "si", constLawBonus(p.parliamentRole === "governo") * 0.5);
-    var passed = topic.presidentReturned ? true : lawVoteRes ? lawVoteRes.passed : Math.random() < topic.acceptProb + constLawBonus(p.parliamentRole === "governo");
+    var lawVoteRes = state.regime ? null : lawVoteResolve(lawFromPending(topic), "si", constLawBonus(p.parliamentRole === "governo") * 0.5 + (topic.commBonus || 0));
+    var passed = topic.presidentReturned ? true : lawVoteRes ? lawVoteRes.passed : Math.random() < topic.acceptProb + constLawBonus(p.parliamentRole === "governo") + (topic.commBonus || 0) * 3;
     if (lawVoteRes) lawVoteRes.passed = passed;
     if (passed && !topic.presidentReturned && checkPresidentialReturn(topic)) {
       state.presidentReturnedLawTitles.push(topic.title);
@@ -25888,7 +25888,7 @@
     // conservato per checkConstitutionalReview sotto: se la Corte Costituzionale annulla la legge deve
     // togliere esattamente quello che è stato aggiunto, non il valore grezzo pre-smorzamento, altrimenti
     // toglierebbe più di quanto dato.
-    var appliedLeggeDelta = topic.metric ? applyCountryMetricDelta(topic.metric, delta * mult) : 0;
+    var appliedLeggeDelta = topic.metric ? applyCountryMetricDelta(topic.metric, delta * mult * (passed ? (topic.commDeltaMult || 1) : 1)) : 0;
     var repDelta = passed ? rand(1.5, 3.5) : (isGoverno ? -rand(1, 3) : rand(0.3, 1.2));
     p.reputazione = clamp(p.reputazione + repDelta, 0, 100);
     applyVoteOutcomeSondaggi(p, passed);
@@ -51012,6 +51012,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "7 dicembre 2026", m: "partito", t: "Commissioni: la tua legge passa prima da lì", x: "Segnalato da un giocatore: le commissioni avevano poco senso. Ora, come nel Parlamento vero, una tua proposta di legge sul tema della tua commissione viene esaminata lì prima del voto in Aula, e puoi emendarla: l'emendamento tecnico le fa guadagnare qualche voto, quello di mediazione ne guadagna di più ma la annacqua (effetto sul paese ridotto). Da Presidente della commissione l'emendamento pesa di più; all'opposizione può essere bocciato." },
     { d: "7 dicembre 2026", m: "partito", t: "Area grigia: i gruppi che finanzi di nascosto", x: "Proposto da un giocatore. Nella pagina Partito, da quando sei in Parlamento, c'è la sezione riservata «Area grigia»: i gruppi clandestini della tua area politica (cellule armate e militanti di piazza di estrema sinistra o destra, indipendentisti, apparati deviati). Con i fondi neri crescono di forza e di fedeltà, e puoi commissionare azioni: scontri di piazza, sabotaggi, strategia della tensione, preparazione del golpe. Un gruppo armato preparato rende più probabile la riuscita del colpo di Stato e della rivolta contro un regime. Ma ogni versamento e ogni azione fa salire il rischio: giornalisti, Procura o servizi possono scoprirti, con un crollo nei sondaggi e l'area chiusa per un anno. E un gruppo forte ma poco fedele può agire da solo." },
     { d: "7 dicembre 2026", m: "carriera", t: "Delibere e mozioni: scegli categoria e budget", x: "Chiesto da un giocatore. In Carriera, da sindaco, assessore o consigliere comunale, quando scrivi un atto (ora lo trovi in cima alle schede Comune e Azioni, oltre che nel Profilo) scegli tu di che cosa parla (la categoria, che vale più del riconoscimento automatico del testo) e quanti soldi stanziare: scrivi la cifra o usa i tagli suggeriti in base agli abitanti, vedendo quanto c'è in cassa. Il budget è la spesa vera della pratica, conta come cifre e copertura nel voto, e più soldi danno effetti più forti sulla città. Se la cassa non basta o la cifra è sproporzionata l'atto passa più difficilmente, e se passa resta fermo finché non trovi i fondi. Il testo che stai scrivendo non si perde più cambiando tipo di atto." },
     { d: "5 dicembre 2026", m: "partito", t: "Mozioni: chi ha votato cosa, e altre correzioni", x: "Segnalazioni di un giocatore. Dopo il voto su una tua mozione vedi il tabellino coi seggi veri, cosa ha votato ogni partito e perché è passata o è stata respinta, come già per le leggi. Nei campi di testo con un limite (ideologia, carattere del leader, nomi) compare il contatore dei caratteri. Corretti tre errori: nel question time poteva comparire un codice interno al posto del nome del governo («dyn_coal_…»); due partiti nati in partita potevano avere lo stesso nome (i doppioni già presenti vengono distinti con un aggettivo); e aprendo una sezione in un'altra città questa poteva diventare la sede nazionale, che ora resta la città della prima sezione." },
@@ -59540,6 +59541,73 @@
     if (b.hasAttribute("data-agr-fund")) { var f = b.getAttribute("data-agr-fund").split(":"); agrSetLevel(f[0], +f[1]); showSaveStatus("Finanziamento aggiornato: si paga ogni settimana."); }
     else if (b.hasAttribute("data-agr-act")) { var q = b.getAttribute("data-agr-act").split(":"); var r = agrAct(q[0], q[1]); if (r) showSaveStatus(r); }
     else { var c = agrCut(b.getAttribute("data-agr-cut")); if (c) showSaveStatus(c); }
+    save(); render();
+  });
+
+  // ---------- Commissioni: la tua legge passa prima da qui ----------
+  // Segnalato da un giocatore: le commissioni «andrebbero rese più sensate». Come nel Parlamento vero, una
+  // proposta di legge sul tema della tua commissione viene esaminata lì prima del voto in Aula: da membro
+  // (e ancora di più da Presidente) puoi emendarla. L'emendamento tecnico la rende più solida e le fa
+  // guadagnare qualche voto; quello di mediazione ne guadagna di più ma la annacqua (effetto sul paese
+  // ridotto). Un solo emendamento per legge, e solo finché la legge non è arrivata in Aula.
+  var COMM_EMEND = {
+    tecnico: { label: "Emendamento tecnico", desc: "Correggi coperture e dettagli: la legge regge meglio in Aula.", cost: 8000, bonus: 0.03, chair: 0.045, deltaMult: 1 },
+    mediazione: { label: "Emendamento di mediazione", desc: "Accogli richieste degli altri gruppi: più voti, ma la legge si annacqua.", cost: 4000, bonus: 0.05, chair: 0.07, deltaMult: 0.75 }
+  };
+  function commLawInExam() {
+    var p = state.player, L = p && p.pendingLegge, cm = p && p.commissione;
+    if (!L || !cm || L.presidentReturned || state.turn >= L.resolveTurn) return null;
+    var focus = MINISTRY_FOCUS[cm.ministry];
+    if (!focus || focus.metrics.indexOf(L.metric) === -1) return { law: L, mine: false };
+    return { law: L, mine: true };
+  }
+  function commEmendHtml() {
+    var ex = commLawInExam(), p = state.player;
+    if (!p || !p.commissione) return "";
+    var h = '<p class="eyebrow" style="margin-top:0.6rem">Leggi in esame in commissione</p>';
+    if (!p.pendingLegge) return h + '<p class="ci-hint">Quando presenti una proposta di legge sul tema della tua commissione (' + MINISTRY_FOCUS[p.commissione.ministry].metrics.map(countryMetricLabel).join(", ") + '), passa prima da qui: potrai emendarla per farla arrivare in Aula più forte.</p>';
+    if (!ex) return h + '<p class="ci-hint">La tua proposta di legge è già arrivata in Aula: non si può più emendare.</p>';
+    if (!ex.mine) return h + '<p class="ci-hint">La tua proposta «' + fxEsc(ex.law.title) + '» riguarda ' + countryMetricLabel(ex.law.metric) + ': la esamina un\'altra commissione, non la tua.</p>';
+    var L = ex.law, chair = !!p.commissione.isChair;
+    h += '<p class="ci-hint"><strong>«' + fxEsc(L.title) + '»</strong> è in esame nella tua commissione: arriva in Aula tra ' + (L.resolveTurn - state.turn) + " settiman" + (L.resolveTurn - state.turn === 1 ? "a" : "e") + "." + (chair ? " Da Presidente il tuo emendamento pesa di più." : "") + "</p>";
+    if (L.commEmend) return h + '<p class="ci-hint">✅ Approvato in commissione: ' + fxEsc(COMM_EMEND[L.commEmend].label.toLowerCase()) + " (circa +" + Math.round((L.commBonus || 0) * 100) + "% dei voti in Aula" + (L.commDeltaMult < 1 ? ", effetto sul paese ridotto" : "") + ").</p>";
+    h += '<div class="option-grid">' + Object.keys(COMM_EMEND).map(function (k) {
+      var e = COMM_EMEND[k], b = chair ? e.chair : e.bonus, poor = (p.fondi || 0) < e.cost;
+      return '<button type="button" class="option-card" data-comm-emend="' + k + '"' + (poor ? " disabled" : "") + '><span class="olabel">' + e.label + '</span><span class="odesc">' + (poor ? "Servono " + fmtEuro(e.cost) : e.desc + " Circa +" + Math.round(b * 100) + "% dei voti in Aula · " + fmtEuro(e.cost)) + "</span></button>";
+    }).join("") + "</div>";
+    return h;
+  }
+  function commEmendApply(k) {
+    var ex = commLawInExam(), p = state.player, e = COMM_EMEND[k];
+    if (!ex || !ex.mine || !e || ex.law.commEmend || (p.fondi || 0) < e.cost) return null;
+    var L = ex.law, chair = !!p.commissione.isChair;
+    p.fondi -= e.cost;
+    try { recordFondiLedger("Commissione: " + e.label.toLowerCase(), -e.cost); } catch (er) {}
+    // Un emendamento può anche essere bocciato in commissione: più facile se sei all'opposizione.
+    var ok = Math.random() < (p.parliamentRole === "governo" ? 0.9 : 0.72) + (chair ? 0.08 : 0);
+    var txt;
+    if (ok) {
+      L.commEmend = k; L.commBonus = chair ? e.chair : e.bonus; L.commDeltaMult = e.deltaMult;
+      p.reputazione = clamp(p.reputazione + (k === "tecnico" ? 1 : 0.5), 0, 100);
+      txt = "La " + COMMISSIONE_LABELS[p.commissione.ministry] + " approva il tuo " + e.label.toLowerCase() + " a «" + L.title + "»: la legge arriva in Aula più forte" + (e.deltaMult < 1 ? ", anche se meno incisiva." : ".");
+    } else {
+      L.commEmend = k; L.commBonus = 0; L.commDeltaMult = 1;
+      txt = "La maggioranza in commissione boccia il tuo " + e.label.toLowerCase() + ": «" + L.title + "» arriva in Aula così com'è.";
+    }
+    state.log.unshift({ week: state.turn, title: "In commissione: " + L.title, choiceLabel: e.label, result: txt, headlines: [], type: "mozione", cat: "Commissioni" });
+    return txt;
+  }
+  var commOrigPanel = renderCommissioniPanel;
+  renderCommissioniPanel = function () {
+    var h = commOrigPanel.apply(this, arguments), x = "";
+    try { x = commEmendHtml(); } catch (e) { if (window.console) console.error(e); }
+    return x && /<\/section>$/.test(h) ? h.replace(/<\/section>$/, x + "</section>") : h;
+  };
+  if (typeof document !== "undefined") document.addEventListener("click", function (ev) {
+    var b = ev.target && ev.target.closest ? ev.target.closest("[data-comm-emend]") : null;
+    if (!b || b.disabled || !state.player) return;
+    var r = commEmendApply(b.getAttribute("data-comm-emend"));
+    if (r) showSaveStatus(r);
     save(); render();
   });
 
