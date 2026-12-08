@@ -51017,6 +51017,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "8 dicembre 2026", m: "tutte", t: "Leggi: percentuali di approvazione più realistiche", b: "Le probabilità che una legge passi erano un po' troppo generose. Ora i gruppi giudicano anche il contenuto: una proposta di destra trova il PD contrario, una di sinistra trova contraria la destra, e su sicurezza, immigrazione, welfare o ambiente ognuno vota secondo la propria area. Chi non è vicino al proponente è più tiepido, e la stima del voto non sale più al 97% per un margine di pochi deputati. In Carriera anche la direzione del partito valuta il tema: un deputato del PD che porta una legge sulla sicurezza non ha più il 64% di sì, ma intorno al 35%. Le mozioni della maggioranza restano invece sostenute dagli alleati di governo." },
     { d: "8 dicembre 2026", m: "partito", t: "Nuove proposte di legge anche nella modalità partito", b: "Tra le Proposte di Legge della modalità partito ci sono ora anche le 66 proposte già scritte arrivate in Carriera: per ogni fronte (economia, salari, sanità, casa, energia...) una versione di sinistra, una di centro e una di destra, per esempio «La legge sul salario minimo a 10 euro l'ora» o «La flat tax incrementale e la pace fiscale». La scheda ti dice se la proposta è in linea con il tuo partito: una lontana dalla vostra linea ha qualche possibilità in meno di passare." },
     { d: "8 dicembre 2026", m: "carriera", t: "Le mozioni in Parlamento sono sui fronti della Scheda Paese", b: "In Carriera, da parlamentare, le mozioni non sono più titoli di legge: scegli un fronte della Scheda Paese (salari, sanità, sicurezza, giustizia...) vedendo il suo valore attuale, con i più in difficoltà in cima. Se la mozione passa, il governo è impegnato a intervenire e il fronte migliora un po' subito e il resto nei mesi successivi. Su un fronte critico è più facile trovare i voti. Anche le mozioni dell'opposizione ora parlano di un fronte della Scheda Paese." },
     { d: "8 dicembre 2026", m: "presidente", t: "Presidente: Parlamento, voti, conti e sondaggi sotto controllo", x: "Al Quirinale ora vedi tutto quello che serve per decidere. Nuova pagina «Governo»: i partiti che sostengono la maggioranza con i loro seggi, il margine alla Camera e al Senato, la fiducia nel governo, le sconfitte in Aula e l'esito di ogni votazione (leggi, conversione dei decreti, mozioni di sfiducia ai ministri, questioni di fiducia), più i conti pubblici: debito, deficit, spread e PIL. Nuova pagina «Sondaggi» con la tendenza dell'ultimo mese e il peso dei partiti di governo. E le decisioni vere del Capo dello Stato: quando il governo va sotto puoi convocare il premier, chiedere un voto di fiducia alle Camere o lasciar correre; dopo più sconfitte puoi aprire tu la crisi; se la maggioranza sparisce sulla carta puoi rinviare il governo alle Camere, avviare le consultazioni o sciogliere il Parlamento (mai nel semestre bianco); se i conti sforano puoi convocare il ministro dell'Economia o mandare un messaggio alle Camere sull'art. 81. In Agenda: convoca il premier sullo stato della maggioranza e chiedi una verifica con un voto di fiducia." },
@@ -61688,8 +61689,71 @@
         var d = Math.abs(pvarLean(p.family) - topic.vIdx);
         p.pendingLegge.acceptProb = clamp(p.pendingLegge.acceptProb * [1.08, 0.95, 0.8][d], 0.02, 0.97);
       }
+      if (topic && topic.vIdx !== undefined && p.pendingLegge && p.pendingLegge.title === topic.title) p.pendingLegge.vIdx = topic.vIdx;
     } catch (e) { if (window.console) console.error(e); }
     return r;
+  };
+
+  // ---------- Leggi: percentuali di approvazione più realistiche ----------
+  // Segnalato dall'autore: le probabilità di passare erano un po' troppo alte (per esempio il PD dato
+  // favorevole anche a proposte lontanissime dalla sua linea). Tre correzioni: le proposte già scritte
+  // con un'impostazione di sinistra/centro/destra vengono giudicate dai gruppi sul contenuto e non solo su
+  // chi le propone; chi non è vicino al proponente è un po' più tiepido; la stima mostrata reagisce meno
+  // a un margine di pochi voti.
+  var LAW_ORIENT_POS = [-1.75, 0, 1.75];
+  // dove sta, in media, chi spinge su ciascun fronte (stessa scala -3/+3 di LEFT_RIGHT_POSITION)
+  var METRIC_LEAN = { sicurezza: 1.75, immigrazione: 1.75, difesa: 1.5, aziende: 1.25, giustizia: 0.75, economia: 0.5, pil: 0.5, commercio: 0.5, energia: 0.5, inflazione: 0.5,
+    welfare: -1.5, salari: -1.25, ambientalismo: -1.75, sanita: -1, casa: -1, scuola: -0.75, felicita: -0.5, trasporti: -0.5, disoccupazione: -0.75, corruzione: 0, relazioniDiplomatiche: 0, ricercaSviluppo: 0 };
+  var lrealOrigStance = lawPartyStance;
+  lawPartyStance = function (pt, law) {
+    var s = lrealOrigStance.apply(this, arguments);
+    try {
+      if (!law || pt.id === law.proposerId || s >= 2) return s;
+      var a = LEFT_RIGHT_POSITION[pt.familyId];
+      if (law.vIdx !== undefined && a !== undefined) {
+        var b = LEFT_RIGHT_POSITION[law.proposerFamily], dProp = b === undefined ? 2 : Math.abs(a - b), dOr = Math.abs(a - LAW_ORIENT_POS[law.vIdx]);
+        s += 0.45 * dProp - 0.5 * dOr;
+      }
+      else if (law.metric && METRIC_LEAN[law.metric] !== undefined && a !== undefined) s -= 0.14 * Math.max(0, Math.abs(a - METRIC_LEAN[law.metric]) - 1);
+      if (!(law.deals && law.deals[pt.id] === "si")) s -= 0.12;
+    } catch (e) { if (window.console) console.error(e); }
+    return s;
+  };
+  var lrealOrigCount = lawVoteCount;
+  lawVoteCount = function (law, playerVote) {
+    var c = lrealOrigCount.apply(this, arguments);
+    if (c && typeof c.margin === "number") c.estimate = clamp(Math.round(50 + c.margin * 115), 3, 94);
+    return c;
+  };
+  // Carriera: stessa logica per i gruppi alla Camera
+  var lrealOrigCareerStance = careerStance;
+  careerStance = function (pid, law) {
+    var v = lrealOrigCareerStance.apply(this, arguments);
+    try {
+      if (!law || pid === law.proposerId || (law.promised && law.promised[pid] === "si")) return v;
+      var a = careerPartyLeanOf(pid);
+      if (law.vIdx !== undefined) v -= Math.max(0, Math.abs(a - LAW_ORIENT_POS[law.vIdx]) - 0.75) * 0.14;
+      v -= 0.05;
+      var govIds = (state.govEntity && state.govEntity.memberIds) || [];
+      if (law.kind === "mozione" && govIds.indexOf(law.proposerId) !== -1 && govIds.indexOf(pid) !== -1) v = Math.max(v, 0.82);
+    } catch (e) {}
+    return clamp(v, 0.02, 0.98);
+  };
+  // Carriera, voto della direzione: le proposte generiche si giudicano anche dal fronte che toccano
+  var lrealOrigAff = clawAffinity;
+  clawAffinity = function (c, law) {
+    var a = lrealOrigAff.apply(this, arguments);
+    try { if (law.src === "variante" && law.vIdx !== undefined) { var lean = careerPartyLeanOf(c.partyId), ideal = lean <= -1 ? 0 : lean >= 1 ? 2 : 1; a = [0.8, 0.35, 0.0][Math.abs(ideal - law.vIdx)]; }
+      if (law.src === "generale" && METRIC_LEAN[law.metric] !== undefined) a = clamp(0.62 - 0.13 * Math.abs(careerPartyLeanOf(c.partyId) - METRIC_LEAN[law.metric]), 0.15, 0.62); } catch (e) {}
+    return a;
+  };
+  var lrealOrigChance = clawPartyChance;
+  clawPartyChance = function (c, law) { return clamp(lrealOrigChance.apply(this, arguments) - 0.07, 0.04, 0.9); };
+  var lrealOrigDeposit = clawDeposit;
+  clawDeposit = function (c, law, personal) {
+    var ok = lrealOrigDeposit.apply(this, arguments);
+    try { var P = careerParlState(c); if (ok && P.law && law.vIdx !== undefined) P.law.vIdx = law.vIdx; } catch (e) {}
+    return ok;
   };
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
