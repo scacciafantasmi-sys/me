@@ -51017,6 +51017,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "8 dicembre 2026", m: "partito", t: "Nuove proposte di legge anche nella modalità partito", b: "Tra le Proposte di Legge della modalità partito ci sono ora anche le 66 proposte già scritte arrivate in Carriera: per ogni fronte (economia, salari, sanità, casa, energia...) una versione di sinistra, una di centro e una di destra, per esempio «La legge sul salario minimo a 10 euro l'ora» o «La flat tax incrementale e la pace fiscale». La scheda ti dice se la proposta è in linea con il tuo partito: una lontana dalla vostra linea ha qualche possibilità in meno di passare." },
     { d: "8 dicembre 2026", m: "carriera", t: "Le mozioni in Parlamento sono sui fronti della Scheda Paese", b: "In Carriera, da parlamentare, le mozioni non sono più titoli di legge: scegli un fronte della Scheda Paese (salari, sanità, sicurezza, giustizia...) vedendo il suo valore attuale, con i più in difficoltà in cima. Se la mozione passa, il governo è impegnato a intervenire e il fronte migliora un po' subito e il resto nei mesi successivi. Su un fronte critico è più facile trovare i voti. Anche le mozioni dell'opposizione ora parlano di un fronte della Scheda Paese." },
     { d: "8 dicembre 2026", m: "presidente", t: "Presidente: Parlamento, voti, conti e sondaggi sotto controllo", x: "Al Quirinale ora vedi tutto quello che serve per decidere. Nuova pagina «Governo»: i partiti che sostengono la maggioranza con i loro seggi, il margine alla Camera e al Senato, la fiducia nel governo, le sconfitte in Aula e l'esito di ogni votazione (leggi, conversione dei decreti, mozioni di sfiducia ai ministri, questioni di fiducia), più i conti pubblici: debito, deficit, spread e PIL. Nuova pagina «Sondaggi» con la tendenza dell'ultimo mese e il peso dei partiti di governo. E le decisioni vere del Capo dello Stato: quando il governo va sotto puoi convocare il premier, chiedere un voto di fiducia alle Camere o lasciar correre; dopo più sconfitte puoi aprire tu la crisi; se la maggioranza sparisce sulla carta puoi rinviare il governo alle Camere, avviare le consultazioni o sciogliere il Parlamento (mai nel semestre bianco); se i conti sforano puoi convocare il ministro dell'Economia o mandare un messaggio alle Camere sull'art. 81. In Agenda: convoca il premier sullo stato della maggioranza e chiedi una verifica con un voto di fiducia." },
     { d: "8 dicembre 2026", m: "carriera", t: "Question time: la replica dopo la risposta", x: "Al question time in Aula prima scegli il tema e il tono della domanda, poi ascolti la risposta del ministro, e solo dopo decidi come replicare: dall'opposizione replica durissima, insoddisfazione con garbo e controproposta, parzialmente soddisfatto/a o soddisfatto/a; dalla maggioranza ringraziare, chiedere tempi certi o rompere con il governo. L'effetto dipende dalla risposta che hai ricevuto: una replica dura contro una risposta solida sembra pretestuosa, dichiararsi soddisfatti di una risposta evasiva si paga." },
@@ -61650,6 +61651,46 @@
     if (el.hasAttribute("data-cmot-key")) P.motKey = el.getAttribute("data-cmot-key"); else P.motAll = true;
     save(); render();
   });
+
+  // ---------- Modalità partito: anche le proposte già scritte (sinistra, centro, destra) ----------
+  // Richiesto dall'autore: le proposte di legge «nuove» della Carriera (GOV_BILL_VARIANTS, ognuna in tre
+  // impostazioni) devono esserci anche nella modalità partito, nella stessa sezione delle Leggi.
+  function pvarLean(fam) { var l = LEFT_RIGHT_POSITION[fam] || 0; return l <= -1 ? 0 : l >= 1 ? 2 : 1; }
+  function pvarTopics(p) {
+    var out = [], ideal = pvarLean(p.family);
+    Object.keys(GOV_BILL_VARIANTS).forEach(function (k) {
+      GOV_BILL_VARIANTS[k].forEach(function (title, vi) {
+        var d = Math.abs(ideal - vi);
+        out.push({ title: title, metric: k, cat: CLAW_METRIC_CAT[k] || "economia", shapeId: "iniziativa", vIdx: vi, noun: title.charAt(0).toLowerCase() + title.slice(1),
+          brief: "Una proposta già scritta articolo per articolo: «" + title + "». " + (vi === 0 ? "Impostazione di sinistra" : vi === 2 ? "Impostazione di destra" : "Impostazione di centro, da larghe intese") +
+            (d === 0 ? ": in piena linea con il tuo partito." : d === 1 ? ": compatibile con la linea, ma qualcuno storcerà il naso." : ": lontana dalla vostra linea, la base potrebbe non capirla.") });
+      });
+    });
+    return out;
+  }
+  var pvarOrigAll = allLawTopics;
+  allLawTopics = function (p) {
+    var base = pvarOrigAll.apply(this, arguments);
+    try {
+      var accepted = p.acceptedLeggi || [], resolvedNouns = p.resolvedTopicNouns || [], seen = {};
+      base.forEach(function (t) { seen[t.title] = 1; });
+      var extra = pvarTopics(p).filter(function (t) { return !seen[t.title] && accepted.indexOf(t.title) === -1 && resolvedNouns.indexOf(t.noun) === -1; });
+      try { extra = filterRejectionCooldown(extra, "legge"); } catch (e2) {}
+      return base.concat(extra);
+    } catch (e) { if (window.console) console.error(e); return base; }
+  };
+  var pvarOrigPropose = proposeLegge;
+  proposeLegge = function (topic) {
+    var r = pvarOrigPropose.apply(this, arguments);
+    try {
+      var p = state.player;
+      if (topic && topic.vIdx !== undefined && p.pendingLegge && p.pendingLegge.title === topic.title && typeof p.pendingLegge.acceptProb === "number") {
+        var d = Math.abs(pvarLean(p.family) - topic.vIdx);
+        p.pendingLegge.acceptProb = clamp(p.pendingLegge.acceptProb * [1.08, 0.95, 0.8][d], 0.02, 0.97);
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
