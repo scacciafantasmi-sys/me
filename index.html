@@ -51023,6 +51023,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "9 dicembre 2026", m: "tutte", t: "Cambiare ideologia passa da un voto", x: "Chi guida il partito può cambiarne l'area politica, ma ora serve un congresso straordinario: ogni corrente vota e la svolta passa solo con la maggioranza. Pesano la fiducia nella tua leadership e quanto è lontana la nuova area. Se passa, perdi una parte della base storica; se viene bocciata, la tua leadership si indebolisce. Funziona nella modalità partito e, per chi è segretario, nella carriera." },
     { d: "9 dicembre 2026", m: "partito", t: "La corsa a Palazzo Chigi e le primarie visibili", x: "Da segretario/a del partito ora ti candidi a Presidente del Consiglio per le politiche (a partire da nove mesi dal voto): da solo/a è un annuncio che ti dà visibilità, in coalizione decidono gli alleati in base al tuo peso, alla reputazione e alle cose fatte. Un nuovo pannello «La corsa a Palazzo Chigi» (in Alleanze e, vicino al voto, in Partito) mostra tutte le persone in corsa, coalizione per coalizione. Le primarie di coalizione ora si vedono: si tengono anche quando la fiducia reciproca della coalizione scende sotto il 50%, il pannello dice se e quando arrivano, e puoi chiederle tu." },
     { d: "8 dicembre 2026", m: "carriera", t: "Carriera: puoi partire già avanti, e l'età la scegli tu", x: "Nella Carriera da politico non serve più cominciare per forza a 14 anni. Nella schermata iniziale scegli da dove partire: banchi di scuola, appena maturo/a, all'università, laurea in tasca, con un mestiere (giornalista, sindacalista, avvocato/a, diplomatico/a, magistrato/a, militare e altri), militante di partito, consigliere/a comunale, sindaco/a, consigliere/a regionale, deputato/a o leader di un partito. Poi scegli la tua età, dentro un intervallo plausibile per quella tappa: arrivi con un passato coerente (diploma, laurea, grado nel partito, reputazione, rete e un mandato in corso)." },
     { d: "8 dicembre 2026", m: "carriera", t: "La mozione di sfiducia, anche in Carriera", x: "Quando la fiducia nel governo scende sotto il 30% si può presentare una mozione di sfiducia (art. 94 della Costituzione). Da deputato/a o senatore/senatrice all'opposizione puoi avviarla tu: il tuo gruppo ti segue se ne sei a capo, altrimenti dipende da quanto si fida di te. Poi raccogli le firme partito per partito: i gruppi di opposizione vicini firmano più volentieri, e con una fiducia molto bassa anche qualche alleato del governo può staccarsi. Servono le firme di un decimo dell'Aula (40 deputati). Una volta depositata, dopo due settimane si vota per appello nominale. Anche la CPU può avviarla, e il partito che la promuove ti chiede di firmare: con il tuo gruppo, a titolo personale (anche dalla maggioranza, ma è una rottura clamorosa) o per niente. Se i sì superano i no il governo cade. Se chi ha firmato ha i numeri e idee vicine nasce un nuovo governo, altrimenti un governo tecnico o elezioni anticipate. Se la mozione fallisce, il governo ne esce rafforzato e per sei mesi non se ne riparla." },
@@ -51390,7 +51391,7 @@
   function prRename(id, name, short) {
     if (!state.prNameOverrides) state.prNameOverrides = {};
     var oldName = (partyById(id) || {}).name;
-    state.prNameOverrides[id] = { name: name, short: short };
+    state.prNameOverrides[id] = Object.assign({}, state.prNameOverrides[id] || {}, { name: name, short: short });
     if (prPid() === id && state.player.name === oldName) { state.player.name = name; state.player.short = short; }
   }
   function prGovSet(ids) {
@@ -54866,10 +54867,10 @@
       btn.addEventListener("click", function () {
         var newFamilyId = btn.getAttribute("data-change-family");
         var newFam = familyById(newFamilyId);
-        if (!window.confirm("Cambiare l'area politica del partito in \"" + newFam.label + "\"? Avrà un costo reale in reputazione e iscritti.")) return;
+        if (!window.confirm("Cambiare l'area politica del partito in \"" + newFam.label + "\"? Si convoca un congresso straordinario: la svolta passa solo se vince il sì. Se passa costa reputazione e iscritti, se viene bocciata indebolisce la tua leadership.")) return;
         var res = changeIdeology(newFamilyId);
         indepAnnounceIfNeeded();
-        if (res) showSaveStatus(res, false);
+        if (res) showSaveStatus(res, /votato no|già votato|Solo chi/.test(res));
         save();
         render();
       });
@@ -63188,6 +63189,141 @@
     save(); render();
   });
 
+  // ---------- Svolta ideologica a voto: il congresso decide se cambiare area politica ----------
+  // Richiesta di un giocatore: da segretario si deve poter cambiare ideologia, ma passando da un voto
+  // del partito. Prima il cambio di area (modalità partito) era immediato; ora si convoca un congresso
+  // straordinario: ogni corrente vota, e la svolta passa solo con la maggioranza. Lo stesso vale per chi
+  // guida il partito nella modalità carriera.
+  var IDEO_VOTE_CD_PASS = 26, IDEO_VOTE_CD_FAIL = 12;
+  function ideoVoteDistance(oldF, newF) {
+    var a = LEFT_RIGHT_POSITION[oldF], b = LEFT_RIGHT_POSITION[newF];
+    var dist = (a === undefined || b === undefined) ? 1.5 : Math.abs(a - b);
+    var crossed = !!((CENTRODESTRA_ALIGNED_FAMILIES[oldF] && CAMPOLARGO_ALIGNED_FAMILIES[newF]) || (CAMPOLARGO_ALIGNED_FAMILIES[oldF] && CENTRODESTRA_ALIGNED_FAMILIES[newF]));
+    return { dist: dist, crossed: crossed };
+  }
+  // Una sola funzione di voto per le due modalità: trust 0-100, groups = [{label, share}].
+  function ideoVoteRun(oldF, newF, trust, groups) {
+    var d = ideoVoteDistance(oldF, newF);
+    var base = 52 + (trust - 50) * 0.6 - d.dist * 6 - (d.crossed ? 10 : 0);
+    if (!groups || !groups.length) groups = [{ label: "Delegati", share: 100 }];
+    var rows = groups.map(function (g, i) {
+      // La prima corrente è quella del segretario: è più leale. Le altre oscillano di più.
+      var yes = clamp(base + (i === 0 && groups.length > 1 ? 12 : 0) + (Math.random() * 30 - 15), 3, 97);
+      return { label: g.label, share: g.share, yes: Math.round(yes) };
+    });
+    var tot = rows.reduce(function (s, r) { return s + r.share; }, 0) || 1;
+    var yes = rows.reduce(function (s, r) { return s + r.yes * r.share; }, 0) / tot;
+    yes = Math.round(yes * 10) / 10;
+    return { yes: yes, no: Math.round((100 - yes) * 10) / 10, passed: yes > 50, rows: rows, dist: d.dist, crossed: d.crossed };
+  }
+  function ideoVoteRowsText(v) {
+    return v.rows.map(function (r) { return r.label + " " + r.yes + "% sì"; }).join(" · ");
+  }
+  function ideoVoteHtml(v, newLabel) {
+    if (!v) return "";
+    return '<div class="ci-hint" style="margin:.5rem 0;padding:.5rem .7rem;border-left:3px solid ' + (v.passed ? "var(--good, #2e7d32)" : "var(--critical)") + '"><strong>Ultimo congresso (settimana ' + v.week + "): svolta verso «" + fxEsc(newLabel || "") + "» " + (v.passed ? "approvata" : "respinta") + "</strong> con il " + fmt1(v.yes) + "% di sì e il " + fmt1(v.no) + "% di no.<br>" +
+      v.rows.map(function (r) { return fxEsc(r.label) + ' <span style="display:inline-block;vertical-align:middle;width:80px;height:6px;background:var(--border, #ccc);border-radius:3px;overflow:hidden"><span style="display:block;height:100%;width:' + r.yes + '%;background:' + (r.yes > 50 ? "var(--good, #2e7d32)" : "var(--critical)") + '"></span></span> ' + r.yes + "% sì"; }).join("<br>") + "</div>";
+  }
+
+  // --- Modalità partito ---
+  var ideoOrigChangeIdeology = changeIdeology;
+  changeIdeology = function (newFamilyId) {
+    var p = state.player;
+    if (!p || p.family === newFamilyId) return null;
+    if (p.playerIsLeader === false) return "Solo chi guida il partito può convocare un congresso sulla svolta ideologica.";
+    var cd = (p.ideoVoteCd || 0) - state.turn;
+    if (cd > 0) return "Il partito ha già votato su una svolta ideologica da poco: potrai riconvocare il congresso tra " + cd + " settimane.";
+    var groups = (p.currents && p.currents.length) ? correntiActive(p).map(function (c) { return { label: c.label + (c.leaderName ? " (" + c.leaderName + ")" : ""), share: c.share }; }) : null;
+    var trust = p.leaderTrust === undefined ? 65 : p.leaderTrust;
+    var v = ideoVoteRun(p.family, newFamilyId, trust, groups);
+    var oldFam = familyById(p.family), newFam = familyById(newFamilyId);
+    v.week = state.turn; v.to = newFamilyId; v.from = p.family;
+    p.ideoVote = v;
+    if (v.passed) {
+      p.ideoVoteCd = state.turn + IDEO_VOTE_CD_PASS;
+      var res = ideoOrigChangeIdeology(newFamilyId);
+      p.leaderTrust = clamp(trust - v.dist * 1.5 + 3, 0, 100);
+      state.log.unshift({ week: state.turn, title: "Congresso straordinario: la svolta passa", choiceLabel: newFam.label, result: "Il congresso approva il passaggio da «" + oldFam.label + "» a «" + newFam.label + "» con il " + fmt1(v.yes) + "% dei voti. " + ideoVoteRowsText(v) + ".", headlines: [], type: "dossier", cat: "Organizzazione" });
+      return "Il congresso ha votato sì (" + fmt1(v.yes) + "%). " + (res || "");
+    }
+    p.ideoVoteCd = state.turn + IDEO_VOTE_CD_FAIL;
+    p.leaderTrust = clamp(trust - (6 + v.dist * 1.5), 0, 100);
+    p.reputazione = clamp(p.reputazione - 2, 0, 100);
+    p.visibilita = clamp(p.visibilita + 2, 0, 100);
+    state.log.unshift({ week: state.turn, title: "Congresso straordinario: la svolta è bocciata", choiceLabel: newFam.label, result: "Il partito respinge la proposta di passare da «" + oldFam.label + "» a «" + newFam.label + "»: solo il " + fmt1(v.yes) + "% vota sì. " + ideoVoteRowsText(v) + ". La tua leadership esce indebolita.", headlines: [], type: "dossier", cat: "Organizzazione" });
+    return "Il congresso ha votato no: solo il " + fmt1(v.yes) + "% a favore. Il partito resta «" + oldFam.label + "» e la fiducia nella tua leadership cala.";
+  };
+  var ideoOrigRenderIdeologyProfile = renderIdeologyProfile;
+  renderIdeologyProfile = function () {
+    var html = ideoOrigRenderIdeologyProfile();
+    var p = state.player; if (!p) return html;
+    var cd = (p.ideoVoteCd || 0) - state.turn;
+    var note = '<p class="ci-hint">Per cambiarla devi convocare un <strong>congresso straordinario</strong>: ogni corrente vota e la svolta passa solo con la maggioranza. Conta la fiducia nella tua leadership (' + Math.round(p.leaderTrust === undefined ? 65 : p.leaderTrust) + "%) e quanto è lontana la nuova area. Se passa, reputazione e iscritti reagiscono come prima; se viene bocciata, la tua leadership ne esce indebolita." +
+      (cd > 0 ? " <strong>Prossimo congresso possibile tra " + cd + " settimane.</strong>" : "") + "</p>" +
+      (p.ideoVote ? ideoVoteHtml(p.ideoVote, (familyById(p.ideoVote.to) || {}).label) : "");
+    html = html.replace(/(Area politica attuale: [^<]*<\/label>)<p class="ci-hint">[^]*?<\/p>/, "$1" + note);
+    if (cd > 0) html = html.replace(/(data-change-family="[^"]+")(?! disabled)/g, "$1 disabled");
+    return html;
+  };
+
+  // --- Modalità carriera: chi è segretario può portare il partito a votare ---
+  function ideoCareerFamily(c) { var pt = partyById(c.partyId); return (pt && pt.familyId) || c.family; }
+  function ideoCareerVote(c, newF) {
+    var s = c.partySecretary; if (!s) return;
+    if (!s.cd) s.cd = {};
+    var w = (s.cd.ideologia || 0) - state.turn;
+    if (w > 0) { showSaveStatus("Potrai riconvocare il congresso tra " + w + " settimane.", true); return; }
+    var oldF = ideoCareerFamily(c), oldFam = familyById(oldF), newFam = familyById(newF);
+    if (!newFam || oldF === newF) return;
+    var trust = c.partyTrust === undefined ? 60 : c.partyTrust;
+    var v = ideoVoteRun(oldF, newF, trust, [{ label: "La tua area", share: 40 }, { label: "Minoranza storica", share: 35 }, { label: "Delegati dei territori", share: 25 }]);
+    v.week = state.turn; v.to = newF; v.from = oldF;
+    s.ideoVote = v;
+    if (v.passed) {
+      s.cd.ideologia = state.turn + IDEO_VOTE_CD_PASS;
+      if (!state.prNameOverrides) state.prNameOverrides = {};
+      var ov = state.prNameOverrides[c.partyId] || {};
+      ov.familyId = newF; ov.famiglia = newFam.label;
+      state.prNameOverrides[c.partyId] = ov;
+      var dyn = (state.dynamicParties || []).filter(function (x) { return x.id === c.partyId; })[0];
+      if (dyn) { dyn.familyId = newF; dyn.famiglia = newFam.label; }
+      c.family = newF;
+      var loss = (v.crossed ? 0.12 : 0.04) + v.dist * 0.01;
+      if (state.parties[c.partyId]) state.parties[c.partyId] = Math.max(0.3, state.parties[c.partyId] * (1 - loss));
+      c.partyTrust = clamp(trust - v.dist * 1.5 + 2, 0, 100);
+      addCareerDiaryEntry("Il congresso ti dà ragione", "Porti " + c.partyName + " da «" + oldFam.label + "» a «" + newFam.label + "». Il congresso vota sì con il " + fmt1(v.yes) + "%. " + ideoVoteRowsText(v) + ". Una parte dell'elettorato storico non ti segue" + (v.crossed ? ", e gli alleati di prima ti guardano con sospetto." : "."));
+      showSaveStatus("Svolta approvata: " + fmt1(v.yes) + "% di sì. " + c.partyName + " ora è «" + newFam.label + "».", false);
+    } else {
+      s.cd.ideologia = state.turn + IDEO_VOTE_CD_FAIL;
+      c.partyTrust = clamp(trust - (6 + v.dist * 1.5), 0, 100);
+      addCareerDiaryEntry("Il congresso ti dice no", "Proponi di portare " + c.partyName + " verso «" + newFam.label + "», ma solo il " + fmt1(v.yes) + "% vota sì. " + ideoVoteRowsText(v) + ". Esci dalla sala più debole di come ci sei entrato o entrata.");
+      showSaveStatus("Svolta bocciata: solo il " + fmt1(v.yes) + "% di sì.", true);
+    }
+  }
+  var ideoOrigRenderCareerSecretaryPanel = renderCareerSecretaryPanel;
+  renderCareerSecretaryPanel = function (c) {
+    var html = ideoOrigRenderCareerSecretaryPanel(c);
+    var s = c && c.partySecretary; if (!html || !s) return html;
+    var cur = ideoCareerFamily(c), curFam = familyById(cur);
+    var w = ((s.cd && s.cd.ideologia) || 0) - state.turn;
+    var block = '<details class="log" style="margin-top:.8rem"><summary>Cambia l\'ideologia del partito (con un voto)<span>▾</span></summary>' +
+      '<p class="ci-hint">Area attuale: <strong>' + fxEsc(curFam ? curFam.label : cur) + "</strong>. Scegli la nuova area: il congresso vota e la svolta passa solo con la maggioranza. Più il salto è grande, più è difficile; se passa perdi una parte dell'elettorato storico, se viene bocciata cala la fiducia del partito in te (ora " + Math.round(c.partyTrust === undefined ? 60 : c.partyTrust) + "%)." +
+      (w > 0 ? " <strong>Prossimo congresso tra " + w + " settimane.</strong>" : "") + "</p>" +
+      (s.ideoVote ? ideoVoteHtml(s.ideoVote, (familyById(s.ideoVote.to) || {}).label) : "") +
+      '<div class="option-grid">' + FAMILIES.filter(function (f) { return f.id !== cur; }).map(function (f) {
+        var d = ideoVoteDistance(cur, f.id);
+        return '<button type="button" class="option-card" data-ideo-career="' + f.id + '"' + (w > 0 ? " disabled" : "") + '><span class="olabel">' + fxEsc(f.label) + '</span><span class="odesc">' + (d.crossed ? "Salto di campo: molto difficile" : d.dist >= 2 ? "Salto ampio: difficile" : "Salto contenuto") + "</span></button>";
+      }).join("") + "</div></details>";
+    return html.replace(/<details class="log" style="margin-top:\.8rem"><summary>Vuoi giocare da leader/, block + '$&');
+  };
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-ideo-career]");
+    if (!b || b.disabled) return;
+    var c = state && state.career; if (!c || !c.partySecretary) return;
+    var f = familyById(b.getAttribute("data-ideo-career"));
+    if (!f || !window.confirm("Convocare il congresso per portare " + c.partyName + " verso «" + f.label + "»? Se la svolta viene bocciata, la tua leadership ne esce indebolita.")) return;
+    ideoCareerVote(c, f.id); save(); render();
+  });
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
   // Colle vede i sondaggi, la maggioranza partito per partito (con i margini alla Camera e al Senato), gli
