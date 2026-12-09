@@ -51023,6 +51023,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "9 dicembre 2026", m: "partito", t: "La corsa a Palazzo Chigi e le primarie visibili", x: "Da segretario/a del partito ora ti candidi a Presidente del Consiglio per le politiche (a partire da nove mesi dal voto): da solo/a è un annuncio che ti dà visibilità, in coalizione decidono gli alleati in base al tuo peso, alla reputazione e alle cose fatte. Un nuovo pannello «La corsa a Palazzo Chigi» (in Alleanze e, vicino al voto, in Partito) mostra tutte le persone in corsa, coalizione per coalizione. Le primarie di coalizione ora si vedono: si tengono anche quando la fiducia reciproca della coalizione scende sotto il 50%, il pannello dice se e quando arrivano, e puoi chiederle tu." },
     { d: "8 dicembre 2026", m: "carriera", t: "Carriera: puoi partire già avanti, e l'età la scegli tu", x: "Nella Carriera da politico non serve più cominciare per forza a 14 anni. Nella schermata iniziale scegli da dove partire: banchi di scuola, appena maturo/a, all'università, laurea in tasca, con un mestiere (giornalista, sindacalista, avvocato/a, diplomatico/a, magistrato/a, militare e altri), militante di partito, consigliere/a comunale, sindaco/a, consigliere/a regionale, deputato/a o leader di un partito. Poi scegli la tua età, dentro un intervallo plausibile per quella tappa: arrivi con un passato coerente (diploma, laurea, grado nel partito, reputazione, rete e un mandato in corso)." },
     { d: "8 dicembre 2026", m: "carriera", t: "La mozione di sfiducia, anche in Carriera", x: "Quando la fiducia nel governo scende sotto il 30% si può presentare una mozione di sfiducia (art. 94 della Costituzione). Da deputato/a o senatore/senatrice all'opposizione puoi avviarla tu: il tuo gruppo ti segue se ne sei a capo, altrimenti dipende da quanto si fida di te. Poi raccogli le firme partito per partito: i gruppi di opposizione vicini firmano più volentieri, e con una fiducia molto bassa anche qualche alleato del governo può staccarsi. Servono le firme di un decimo dell'Aula (40 deputati). Una volta depositata, dopo due settimane si vota per appello nominale. Anche la CPU può avviarla, e il partito che la promuove ti chiede di firmare: con il tuo gruppo, a titolo personale (anche dalla maggioranza, ma è una rottura clamorosa) o per niente. Se i sì superano i no il governo cade. Se chi ha firmato ha i numeri e idee vicine nasce un nuovo governo, altrimenti un governo tecnico o elezioni anticipate. Se la mozione fallisce, il governo ne esce rafforzato e per sei mesi non se ne riparla." },
     { d: "8 dicembre 2026", m: "carriera", t: "Archivio del Parlamento e cronistoria del governo", x: "Nella scheda «Paese» (e dal Parlamento, con il pulsante «Archivio delle leggi») c'è l'archivio di tutte le votazioni della Camera, legislatura per legislatura e con i filtri (approvate, respinte, del governo, le tue). Tocca una legge per vedere quando è stata votata, chi l'ha proposta (governo, maggioranza, opposizione o tu), su quale fronte della Scheda Paese, il tuo voto e come ha votato ogni partito, con i seggi: sì, no o astenuti. Le leggi che il governo porta in Aula senza di te ora hanno un voto vero, partito per partito, e non più un risultato casuale. In cima c'è la cronistoria del governo: governi che nascono e cadono, maggioranze che cambiano, elezioni e nuove legislature, leggi approvate, mozioni di sfiducia. Nelle partite già in corso la cronistoria viene ricostruita dall'archivio precedente, ma il voto partito per partito c'è solo da ora in poi." },
@@ -62987,6 +62988,205 @@
     save();
     render();
   };
+
+  // ---------- Modalità partito: la corsa a Palazzo Chigi e le primarie visibili ----------
+  // Richiesto da un giocatore: da segretario/a di partito ci si deve poter candidare alle politiche come
+  // Presidente del Consiglio, e si devono vedere tutte le persone in corsa per Palazzo Chigi. Le
+  // primarie di coalizione (vedi cprim* sopra) non si vedevano mai: ora si tengono anche quando la
+  // fiducia reciproca della coalizione è sotto il 50% (oltre che con la coalizione sotto il 50% nei
+  // sondaggi), e un pannello mostra quando arrivano, chi corre e come chiederle.
+  var PC_OPEN_WEEKS = 39; // la candidatura si apre a nove mesi dal voto
+  function pcActive() {
+    var p = state.player;
+    if (!p || isPR() || state.regime) return false;
+    if (state.mode && state.mode !== "party") return false;
+    if (typeof presidentialExecutiveActive === "function" && presidentialExecutiveActive()) return false;
+    return !!state.nextElectionTurn;
+  }
+  function pcWeeks() { return state.nextElectionTurn - state.turn; }
+  function pcTrust() {
+    var p = state.player;
+    if (!p.allianceId) return null;
+    var t = state.coalitionTrust && state.coalitionTrust[p.allianceId];
+    return Math.round(t !== undefined ? t : 50);
+  }
+  function pcBid() { var b = state.premierBid; return b && b.forElection === state.nextElectionTurn ? b : null; }
+  function pcPrimary() { var cp = state.coalPrimary; return cp && cp.forElection === state.nextElectionTurn ? cp : null; }
+  // primarie dovute: coalizione sotto il 50% nei sondaggi OPPURE fiducia reciproca sotto il 50%
+  function pcPrimaryReason() {
+    var m = cprimMembers(); if (!m) return null;
+    var tot = m.ids.reduce(function (s, id) { return s + cprimShare(id); }, 0);
+    var tr = pcTrust();
+    if (tr !== null && tr < 50) return "la fiducia reciproca nella coalizione è al " + tr + "%, sotto il 50%";
+    if (tot < 50) return "la coalizione è al " + fmt1(tot) + "% nei sondaggi, sotto la maggioranza";
+    return null;
+  }
+  var pcOrigDue = cprimDue;
+  cprimDue = function () {
+    var p = state.player;
+    if (!p || !p.playerIsLeader || isPR() || state.regime) return false;
+    if (state.mode && state.mode !== "party") return false;
+    if (typeof presidentialExecutiveActive === "function" && presidentialExecutiveActive()) return false;
+    if (!state.nextElectionTurn || state.coalPrimaryAsked === state.nextElectionTurn) return false;
+    var w = state.nextElectionTurn - state.turn;
+    if (state.coalPrimaryForce === state.nextElectionTurn && w >= 2) return !!cprimMembers();
+    if (w < 2 || w > CPRIM_WINDOW_WEEKS) return false;
+    return !!pcPrimaryReason();
+  };
+  // il dossier delle primarie spiega anche il motivo vero (fiducia o sondaggi)
+  var pcOrigDossier = cprimDossier;
+  cprimDossier = function () {
+    var why = pcPrimaryReason();
+    var d = pcOrigDossier.apply(this, arguments);
+    if (why && d && d.brief) d.brief = d.brief.replace(/^.*?a meno di 90 giorni dal voto\./, cprimMembers().coal.label + ": " + why + ", a " + pcWeeks() + " settimane dal voto.");
+    else if (state.coalPrimaryForce === state.nextElectionTurn && d && d.brief) d.brief = d.brief.replace(/^.*?a meno di 90 giorni dal voto\./, "Hai chiesto tu le primarie per scegliere il candidato premier di " + cprimMembers().coal.label + ".");
+    return d;
+  };
+  // Chi corre per Palazzo Chigi: un nome per ogni coalizione o lista che si presenta da sola.
+  function pcRace() {
+    var p = state.player, out = [], covered = {};
+    var active = activeParties().map(function (x) { return x.id; });
+    var cp = pcPrimary(), bid = pcBid();
+    function blocEntry(label, ids, isMine) {
+      var share = ids.reduce(function (s, id) { return s + cprimShare(id); }, 0);
+      var lead = ids.slice().sort(function (a, b) { return cprimShare(b) - cprimShare(a); })[0];
+      var how = ids.length > 1 ? "leader del primo partito della coalizione" : "capo della forza politica";
+      if (isMine && cp && cp.winnerId && ids.indexOf(cp.winnerId) !== -1) { lead = cp.winnerId; how = cp.byAgreement ? "indicato/a dagli alleati" : "vincitore/trice delle primarie"; }
+      else if (isMine && bid && bid.status === "accettata") { lead = "player"; how = ids.length > 1 ? "indicato/a dagli alleati" : "candidato/a premier"; }
+      else if (isMine && lead === "player" && !bid) how = ids.length > 1 ? "in pole come leader del primo partito: candidatura non ancora annunciata" : "candidatura non ancora annunciata";
+      out.push({ label: label, ids: ids, share: share, cand: lead, name: cprimLeader(lead), party: cprimPartyName(lead), how: how, mine: isMine });
+    }
+    var myCoal = p.allianceId ? coalitionById(p.allianceId) : null;
+    if (myCoal) {
+      var mine = liveCoalitionMemberIds(myCoal).filter(function (id) { return id !== "player" && active.indexOf(id) !== -1; });
+      mine.forEach(function (id) { covered[id] = true; });
+      blocEntry(myCoal.label, mine.concat(["player"]), true);
+    }
+    ["centrodestra", "campolargo"].concat((state.dynamicCoalitions || []).map(function (x) { return x.id; })).forEach(function (cid) {
+      if (myCoal && cid === p.allianceId) return;
+      var coal = coalitionById(cid); if (!coal) return;
+      var ids = liveCoalitionMemberIds(coal).filter(function (id) { return id !== "player" && active.indexOf(id) !== -1 && !covered[id]; });
+      if (ids.length < 2) return;
+      ids.forEach(function (id) { covered[id] = true; });
+      blocEntry(coal.label, ids, false);
+    });
+    if (!myCoal) blocEntry(p.name, ["player"], true);
+    activeParties().forEach(function (pt) {
+      if (covered[pt.id] || (state.parties[pt.id] || 0) < 3) return;
+      blocEntry(pt.name, [pt.id], false);
+    });
+    return out.sort(function (a, b) { return b.share - a.share; });
+  }
+  function pcCanRun() {
+    var p = state.player;
+    if (!pcActive()) return "Non ci sono politiche in vista.";
+    if (!p.playerIsLeader) return "Solo chi guida il partito può candidarsi a Palazzo Chigi.";
+    var w = pcWeeks();
+    if (w > PC_OPEN_WEEKS) return "La corsa si apre a " + PC_OPEN_WEEKS + " settimane dal voto (mancano " + w + " settimane).";
+    if (w < 1) return "Si vota adesso.";
+    var b = pcBid();
+    if (b && b.status === "accettata") return "Sei già in corsa per Palazzo Chigi.";
+    if (b && b.status === "respinta" && state.turn - b.turn < 8) return "Gli alleati hanno appena detto no: riprova tra " + (8 - (state.turn - b.turn)) + " settimane.";
+    var cp = pcPrimary();
+    if (cp && cp.winnerId && cp.winnerId !== "player" && !cp.byAgreement) return "Le primarie le ha vinte " + cp.winnerName + ": il candidato premier della coalizione è deciso.";
+    if (state.coalPrimaryForce === state.nextElectionTurn && !state.coalPrimaryAsked) return "Hai chiesto le primarie: si decide lì.";
+    return null;
+  }
+  function pcRun() {
+    var why = pcCanRun(); if (why) { showSaveStatus(why, true); return; }
+    var p = state.player, m = cprimMembers();
+    if (!m) {
+      state.premierBid = { forElection: state.nextElectionTurn, turn: state.turn, status: "accettata" };
+      p.visibilita = clamp((p.visibilita || 0) + 4, 0, 100); p.sondaggi = Math.max(0, p.sondaggi + 0.3);
+      addDiaryEntry("Candidatura a Palazzo Chigi", playerLeaderName() + " annuncia la candidatura a Presidente del Consiglio: " + p.name + " corre da solo e chiede agli elettori un mandato pieno.");
+      fxPush({ type: "big", theme: "gold", emoji: "🏛️", eyebrow: "Verso le politiche", title: "Candidatura a Palazzo Chigi", sub: playerLeaderName() + " corre per la Presidenza del Consiglio" });
+      return;
+    }
+    var cands = cprimCandidates(), biggest = cands[0];
+    var tr = pcTrust();
+    if (tr !== null && tr < 50) {
+      state.coalPrimaryForce = state.nextElectionTurn; state.coalPrimaryAsked = null;
+      addDiaryEntry("Candidatura a Palazzo Chigi", "Annunci di voler guidare " + m.coal.label + ", ma la fiducia reciproca è al " + tr + "%: gli alleati non firmano un nome a scatola chiusa e chiedono le primarie di coalizione. Si terranno nelle prossime settimane.");
+      showSaveStatus("Fiducia sotto il 50%: si va alle primarie di coalizione.", false);
+      return;
+    }
+    var me = cands.filter(function (c) { return c.id === "player"; })[0];
+    var chance = biggest.id === "player" ? 0.97 : clamp(0.08 + me.weight / 100 * 0.9 + (me.rep - biggest.rep) / 120 + (tr - 50) / 200 + me.deeds.score / 400, 0.05, 0.85);
+    if (Math.random() < chance) {
+      state.premierBid = { forElection: state.nextElectionTurn, turn: state.turn, status: "accettata" };
+      if (biggest.id !== "player") state.coalPrimary = { forElection: state.nextElectionTurn, heldTurn: state.turn, winnerId: "player", winnerName: playerLeaderName(), byAgreement: true, results: [] };
+      state.coalPrimaryAsked = state.nextElectionTurn;
+      p.visibilita = clamp((p.visibilita || 0) + 4, 0, 100);
+      addDiaryEntry("Candidatura a Palazzo Chigi", (biggest.id === "player" ? "Gli alleati di " + m.coal.label + " ti indicano senza discussioni: guidi il primo partito della coalizione." : "Sorpresa: " + biggest.name + " (" + biggest.party + ") fa un passo indietro e gli alleati di " + m.coal.label + " ti indicano come candidato/a premier.") + " Se la coalizione vince, Palazzo Chigi tocca a te.");
+      fxPush({ type: "big", theme: "gold", emoji: "🏛️", eyebrow: m.coal.label, title: "Sei il candidato premier", sub: "Se la coalizione vince le politiche, guidi il governo" });
+    } else {
+      state.premierBid = { forElection: state.nextElectionTurn, turn: state.turn, status: "respinta" };
+      var ct = state.coalitionTrust = state.coalitionTrust || {};
+      ct[p.allianceId] = clamp((ct[p.allianceId] !== undefined ? ct[p.allianceId] : 50) - 4, 0, 100);
+      addDiaryEntry("Candidatura a Palazzo Chigi", "Chiedi agli alleati di " + m.coal.label + " di indicarti come candidato/a premier, ma la risposta è no: per ora il nome resta quello di " + biggest.name + " (" + biggest.party + "). La fiducia reciproca ne risente; se scende sotto il 50% si andrà alle primarie.");
+      showSaveStatus("Gli alleati preferiscono " + biggest.name + ".", true);
+    }
+  }
+  function pcAskPrimary() {
+    if (!pcActive() || !state.player.playerIsLeader || !cprimMembers()) return;
+    if (pcPrimary() || state.coalPrimaryAsked === state.nextElectionTurn) { showSaveStatus("Le primarie per queste elezioni ci sono già state.", true); return; }
+    if (pcWeeks() > 26) { showSaveStatus("Le primarie si possono chiedere a meno di 26 settimane dal voto.", true); return; }
+    state.coalPrimaryForce = state.nextElectionTurn;
+    var ct = state.coalitionTrust = state.coalitionTrust || {}, id = state.player.allianceId;
+    if (!pcPrimaryReason()) ct[id] = clamp((ct[id] !== undefined ? ct[id] : 50) - 2, 0, 100);
+    addDiaryEntry("Chiedi le primarie", "Proponi agli alleati di " + cprimMembers().coal.label + " primarie aperte per scegliere il candidato premier. Si terranno nelle prossime settimane.");
+    showSaveStatus("Primarie convocate: arrivano tra i dossier delle prossime settimane.", false);
+  }
+  function pcPanelHtml() {
+    if (!pcActive()) return "";
+    var p = state.player, w = pcWeeks(), race = pcRace(), m = cprimMembers(), cp = pcPrimary(), bid = pcBid(), tr = pcTrust();
+    var html = '<section aria-label="La corsa a Palazzo Chigi" style="margin-bottom:12px"><p class="eyebrow">Verso le politiche · mancano ' + w + " settimane</p><h3 style=\"margin:.2rem 0 .4rem\">🏛️ La corsa a Palazzo Chigi</h3>" +
+      '<p class="ci-hint">Chi guiderebbe il governo se vincesse la propria coalizione o lista:</p>';
+    html += race.map(function (r) {
+      var col = r.cand === "player" ? (p.color || "#ffd60a") : ((partyById(r.cand) || {}).color || "#888");
+      return '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 10px;margin:6px 0;border:1px solid ' + (r.mine ? "var(--accent, #ffd60a)" : "var(--border)") + ';border-radius:10px;background:var(--panel)">' +
+        '<div><strong><span style="display:inline-block;width:.75em;height:.75em;border-radius:50%;background:' + col + ';margin-right:.35em"></span>' + fxEsc(r.name) + (r.cand === "player" ? " (tu)" : "") + "</strong>" +
+        '<div class="ci-hint" style="margin:0">' + fxEsc(r.label) + " · " + fxEsc(r.how) + "</div></div>" +
+        '<div style="font-weight:800;white-space:nowrap">' + fmt1(r.share) + "%</div></div>";
+    }).join("");
+    if (p.playerIsLeader) {
+      var why = pcCanRun();
+      if (bid && bid.status === "accettata") html += '<p class="ci-hint">✅ Sei in corsa per la Presidenza del Consiglio' + (m ? " come candidato/a di " + fxEsc(m.coal.label) : "") + ".</p>";
+      else html += '<button type="button" class="primary-btn" data-pc-run="1"' + (why ? " disabled" : "") + ">Candidati a Presidente del Consiglio</button>" + (why ? '<p class="ci-hint">' + fxEsc(why) + "</p>" : '<p class="ci-hint">' + (m ? (tr !== null && tr < 50 ? "Con la fiducia reciproca sotto il 50% gli alleati chiederanno le primarie di coalizione." : "Gli alleati decidono: pesano il tuo peso nella coalizione, la reputazione e le cose fatte.") : "Corri da solo/a: la candidatura ti dà visibilità.") + "</p>");
+    } else html += '<p class="ci-hint">Solo chi guida il partito può candidarsi a Palazzo Chigi.</p>';
+    if (m) {
+      var reason = pcPrimaryReason();
+      html += '<h4 style="margin:.8rem 0 .3rem">Primarie di coalizione</h4>';
+      if (cp && !cp.byAgreement) {
+        html += '<p class="ci-hint">Si sono tenute alla settimana ' + cp.heldTurn + ": ha vinto <strong>" + fxEsc(cp.winnerName) + "</strong>.</p>" +
+          (cp.results || []).map(function (r) { return '<div class="ci-hint" style="margin:0">' + fxEsc(r.name) + (r.id === "player" ? " (tu)" : "") + " — " + fmt1(r.pct) + "%" + (r.id === cp.winnerId ? " ✅" : "") + "</div>"; }).join("");
+      } else if (cp && cp.byAgreement) {
+        html += '<p class="ci-hint">Non servono: gli alleati ti hanno indicato come candidato/a premier.</p>';
+      } else if (state.coalPrimaryForce === state.nextElectionTurn || (reason && w <= CPRIM_WINDOW_WEEKS)) {
+        html += '<p class="ci-hint">📣 Convocate: arrivano tra i dossier delle prossime settimane' + (reason ? " (" + reason + ")" : "") + ".</p>";
+      } else if (reason) {
+        html += '<p class="ci-hint">Previste: ' + reason + '. Se resta così, gli alleati le chiederanno a ' + CPRIM_WINDOW_WEEKS + " settimane dal voto (tra " + Math.max(0, w - CPRIM_WINDOW_WEEKS) + " settimane).</p>";
+      } else {
+        html += '<p class="ci-hint">Per ora non servono: la coalizione è sopra il 50% nei sondaggi e la fiducia reciproca è al ' + tr + "%. Si fanno se una delle due scende sotto il 50%, oppure se le chiedi tu.</p>";
+      }
+      if (p.playerIsLeader && !cp && state.coalPrimaryForce !== state.nextElectionTurn && state.coalPrimaryAsked !== state.nextElectionTurn) {
+        html += '<button type="button" class="staff-btn hire" data-pc-prim="1"' + (w > 26 ? " disabled" : "") + ">Chiedi le primarie di coalizione</button>" + (w > 26 ? '<p class="ci-hint">Si possono chiedere a meno di 26 settimane dal voto.</p>' : "");
+      }
+    }
+    return html + "</section>";
+  }
+  var pcOrigCoalPanel = renderCoalitionPanel;
+  renderCoalitionPanel = function () { var h = pcOrigCoalPanel.apply(this, arguments); try { return pcPanelHtml() + h; } catch (e) { return h; } };
+  var pcOrigCampaign = renderCampaignPanel;
+  renderCampaignPanel = function () { var h = pcOrigCampaign.apply(this, arguments); try { return (pcWeeks() <= PC_OPEN_WEEKS ? pcPanelHtml() : "") + h; } catch (e) { return h; } };
+  // il candidato premier indicato dagli alleati è salvato in state.coalPrimary (byAgreement): cprimPremierFor
+  // lo porta a Palazzo Chigi se la coalizione vince, esattamente come il vincitore delle primarie.
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest("[data-pc-run],[data-pc-prim]") : null;
+    if (!t || t.disabled) return;
+    if (t.hasAttribute("data-pc-run")) pcRun(); else pcAskPrimary();
+    save(); render();
+  });
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
