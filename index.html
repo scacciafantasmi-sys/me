@@ -51023,6 +51023,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "10 dicembre 2026", m: "partito", t: "Crisi di governo: la nuova maggioranza la decidi tu", x: "Quando cade il governo scegli la strada: chiedere tu l'incarico per un governo politico o di scopo, sostenere un governo di scopo guidato da altri, restare fuori o chiedere il voto. Se l'incarico è tuo, proponi l'ingresso ai partiti uno per uno, con il conto dei seggi a vista: il governo che nasce è esattamente quello che hai costruito, e un governo di scopo porta al voto entro 39 settimane. Inoltre puoi trattare con un singolo partito anche se sta in un'altra coalizione (per esempio solo Azione, non tutto il Campo Largo): in Coalizioni, prima delle elezioni, e nelle trattative per la maggioranza dopo il voto." },
     { d: "9 dicembre 2026", m: "carriera", t: "Da segretario/a ti candidi a Palazzo Chigi", x: "Quando mancano 39 settimane alle politiche si apre «La corsa a Palazzo Chigi», nella Scheda del partito e nella scheda Elezioni: vedi il candidato premier di ogni coalizione e puoi candidarti. Da solo la candidatura è tua; in coalizione decidono gli alleati. Se la fiducia reciproca è sotto il 50% si va alle primarie, con candidati e risultati. Se la tua coalizione vince, a Palazzo Chigi va chi è stato scelto." },
     { d: "9 dicembre 2026", m: "carriera", t: "Da segretario/a cambi l'ideologia del partito con un voto", x: "Nella Scheda del partito c'è «Cambia l'ideologia del partito (con un voto)»: scegli la nuova area e il congresso vota. Si vedono i sì di ogni area del partito e la svolta passa solo con la maggioranza. Più il salto è grande, più è difficile. Se passa perdi una parte dell'elettorato storico; se viene bocciata cala la fiducia del partito in te." },
     { d: "8 dicembre 2026", m: "carriera", t: "Carriera: puoi partire già avanti, e l'età la scegli tu", x: "Nella Carriera da politico non serve più cominciare per forza a 14 anni. Nella schermata iniziale scegli da dove partire: banchi di scuola, appena maturo/a, all'università, laurea in tasca, con un mestiere (giornalista, sindacalista, avvocato/a, diplomatico/a, magistrato/a, militare e altri), militante di partito, consigliere/a comunale, sindaco/a, consigliere/a regionale, deputato/a o leader di un partito. Poi scegli la tua età, dentro un intervallo plausibile per quella tappa: arrivi con un passato coerente (diploma, laurea, grado nel partito, reputazione, rete e un mandato in corso)." },
@@ -63280,6 +63281,334 @@
     if (r && !r.disabled) { ccRun(c); save(); render(); return; }
     var p = e.target && e.target.closest && e.target.closest("[data-cc-prim]");
     if (p && !p.disabled) { ccAskPrimary(c); save(); render(); }
+  });
+  // ---------- Crisi di governo: la nuova maggioranza la costruisci tu, partito per partito ----------
+  // Segnalato da un giocatore: «tante volte è "governo di scopo" ma poi ti esce "nuova maggioranza" e tu
+  // non hai deciso nulla». Era vero: il mandato esplorativo riuscito diceva che nasceva un governo con
+  // una maggioranza diversa, ma i partiti al governo restavano gli stessi e la formula scelta non contava.
+  // Ora, se sei in Parlamento, scegli la strada: formare tu un governo politico, formare tu un governo di
+  // scopo (a tempo, poi si vota), sostenere un governo di scopo guidato da altri, restare fuori o chiedere
+  // il voto. Se tocca a te, proponi l'ingresso ai singoli partiti uno per uno, con il conto dei seggi a
+  // vista; il governo che nasce è esattamente quello costruito, con la formula che hai scelto.
+  // Stessa richiesta per le alleanze: si può trattare con un singolo partito anche se sta in un'altra
+  // coalizione (es. solo Azione, non tutto il Campo Largo), sia in legislatura sia dopo il voto.
+  var GC_SCOPO_WEEKS = 39, GC_MIN_SEATS = 20;
+  function gcSeats() { return { camera: noConfSeats("camera"), senato: noConfSeats("senato") }; }
+  function gcHalf(map) { return Math.floor(noConfTotal(map) / 2) + 1; }
+  function gcSum(map, ids) { return ids.reduce(function (s, id) { return s + (map[id] || 0); }, 0); }
+  function gcFam(id) { return id === "player" ? state.player.family : (partyById(id) || {}).familyId; }
+  function gcSpread(ids) {
+    var pos = ids.map(function (id) { return LEFT_RIGHT_POSITION[gcFam(id)]; }).filter(function (v) { return v !== undefined; });
+    return pos.length ? Math.max.apply(null, pos) - Math.min.apply(null, pos) : 0;
+  }
+  function gcCoalOf(id) {
+    if (COALITIONS.centrodestra.members.indexOf(id) !== -1) return "centrodestra";
+    if (COALITIONS.campolargo.members.indexOf(id) !== -1) return "campolargo";
+    var d = (state.dynamicCoalitions || []).filter(function (c) { return c.members.indexOf(id) !== -1; })[0];
+    return d ? d.id : null;
+  }
+  // Probabilità che un partito accetti di entrare in un governo con questi membri.
+  function gcChance(id, members, formula) {
+    var limit = formula === "scopo" ? 3.2 : 2.0;
+    var spread = gcSpread(members.concat([id]));
+    var rel = state.partyRelations && state.partyRelations[id] !== undefined ? state.partyRelations[id] : 50;
+    var base = spread <= limit ? 0.72 : Math.max(0.04, 0.3 - (spread - limit) * 0.15);
+    if (formula === "scopo") base += 0.1;
+    return clamp(base + (rel - 50) / 220, 0.03, 0.93);
+  }
+  function gcChanceLabel(x) { return x >= 0.65 ? "probabile sì" : x >= 0.35 ? "incerto" : x >= 0.15 ? "difficile" : "quasi impossibile"; }
+  function gcName(id) { return noConfName(id); }
+  function gcFormulaLabel(f) { return f === "scopo" ? "governo di scopo" : "governo politico"; }
+
+  // --- 1. Il mandato esplorativo: la scelta della strada ---
+  var gcOrigMandato = buildMandatoEsplorativoDossier;
+  buildMandatoEsplorativoDossier = function () {
+    var p = state.player;
+    if (!p || !p.inParliament || state.regime) return gcOrigMandato.apply(this, arguments);
+    var d = gcOrigMandato.apply(this, arguments);
+    var S = gcSeats(), mine = S.camera.player || 0, semestre = isSemestreBianco();
+    var canLead = mine >= GC_MIN_SEATS;
+    var groups = Object.keys(S.camera).sort(function (a, b) { return S.camera[b] - S.camera[a]; }).slice(0, 8)
+      .map(function (id) { return gcName(id) + " " + S.camera[id]; }).join(" · ");
+    d.gcMandato = true;
+    d.brief += " Alla Camera la maggioranza è di " + gcHalf(S.camera) + " seggi su " + noConfTotal(S.camera) + ", al Senato di " + gcHalf(S.senato) + ". Gruppi alla Camera: " + groups + "." +
+      (canLead ? " Il tuo gruppo ha " + mine + " deputati: puoi chiedere tu l'incarico e trattare con i singoli partiti." : " Il tuo gruppo ha solo " + mine + " deputati: il Colle non darà l'incarico a te (ne servono almeno " + GC_MIN_SEATS + "), ma puoi scegliere da che parte stare.");
+    var ch = [];
+    if (canLead) {
+      ch.push({ label: "Chiedi l'incarico: forma tu un governo politico", hint: "Nuova maggioranza con un programma pieno, fino a fine legislatura. Scegli tu a quali partiti proporre di entrare, uno per uno", gcStart: "politico", effects: {}, result: "" });
+      ch.push({ label: "Chiedi l'incarico per un governo di scopo", hint: "Governo a tempo (" + GC_SCOPO_WEEKS + " settimane: legge di bilancio e legge elettorale, poi si vota). Più facile convincere partiti lontani", gcStart: "scopo", effects: {}, result: "" });
+    }
+    ch.push({ label: "Sostieni un governo di scopo guidato da altri", hint: "Entri in un governo a tempo di larghe intese, guidato dal primo gruppo disposto a farlo; poi si vota", gcStart: "scopo_altri", effects: { reputazione: rand(0, 2) }, result: "" });
+    ch.push({ label: "Resta fuori: decidano gli altri partiti", hint: "Non entri in nessuna trattativa. Se gli altri trovano una maggioranza, sarai all'opposizione", gcStart: "fuori", effects: {}, result: "" });
+    ch.push({ label: "Chiedi il voto subito: niente accordi di palazzo", hint: semestre ? "Nel semestre bianco le Camere non si possono sciogliere: al massimo resta un governo per gli affari correnti" : "Rende più difficile ogni intesa tra gli altri; se fallisce si vota", gcStart: "elezioni", effects: { visibilita: rand(2, 5) }, result: "" });
+    d.choices = ch;
+    return d;
+  };
+  // La CPU prova a formare un governo senza il giocatore (o con il giocatore dentro, se "withPlayer").
+  function gcCpuAttempt(formula, opts) {
+    opts = opts || {};
+    var S = gcSeats(), half = gcHalf(S.camera), halfS = gcHalf(S.senato);
+    var ids = Object.keys(S.camera).filter(function (id) { return id !== "player" && partyById(id); });
+    var lead = ids.sort(function (a, b) { return S.camera[b] - S.camera[a]; })[0];
+    if (!lead) return null;
+    var members = [lead];
+    if (opts.withPlayer) members.push("player");
+    var pool = ids.filter(function (id) { return members.indexOf(id) === -1; })
+      .sort(function (a, b) { return Math.abs((LEFT_RIGHT_POSITION[gcFam(a)] || 0) - (LEFT_RIGHT_POSITION[gcFam(lead)] || 0)) - Math.abs((LEFT_RIGHT_POSITION[gcFam(b)] || 0) - (LEFT_RIGHT_POSITION[gcFam(lead)] || 0)); });
+    var refused = [];
+    pool.forEach(function (id) {
+      if (gcSum(S.camera, members) >= half && gcSum(S.senato, members) >= halfS) return;
+      var ok = Math.random() < gcChance(id, members, formula) - (opts.penalty || 0) + 0.08;
+      if (ok) members.push(id); else refused.push(id);
+    });
+    var done = gcSum(S.camera, members) >= half && gcSum(S.senato, members) >= halfS;
+    return { ok: done, lead: lead, members: members, refused: refused };
+  }
+  // Installa davvero il nuovo governo: membri, premier, formula, scadenza se è di scopo.
+  function gcInstall(formula, head, members, how) {
+    var p = state.player, S = gcSeats();
+    var ge = state.govEntity || {};
+    var cpu = members.filter(function (id) { return id !== "player"; });
+    var split = {}; cpu.forEach(function (id) { split[id] = { camera: S.camera[id] || 0, senato: S.senato[id] || 0 }; });
+    var label = (formula === "scopo" ? "Governo di scopo " : "Governo ") + members.map(function (id) { return id === "player" ? (p.short || p.name) : ((partyById(id) || {}).short || gcName(id)); }).join("–");
+    state.govEntity = { id: "gc_" + state.turn, lastLabel: label, formedTurn: state.turn, memberIds: cpu, seatSplit: split, minority: false, extraAllyIds: [], forcedAllyIds: cpu.filter(function (id) { return gcSpread([head, id]) > 2.0; }),
+      premierHead: head, premierPartyId: head === "player" ? null : head, premierName: head === "player" ? (p.leaderName || p.name) : ((partyById(head) || {}).leader || gcName(head)), formula: formula };
+    if (formula === "scopo") {
+      state.govEntity.scopoUntil = state.turn + GC_SCOPO_WEEKS;
+      if (!state.nextElectionTurn || state.nextElectionTurn > state.turn + GC_SCOPO_WEEKS) state.nextElectionTurn = state.turn + GC_SCOPO_WEEKS;
+    }
+    var wasGov = p.parliamentRole === "governo";
+    if (members.indexOf("player") !== -1) {
+      p.parliamentRole = "governo";
+      if (!wasGov) try { resignPlayerFromGovernedRegions("il partito è appena entrato nel nuovo governo"); } catch (e) {}
+    } else if (p.inParliament) p.parliamentRole = "opposizione";
+    state.consensoGoverno = formula === "scopo" ? rand(46, 54) : clamp(56 - members.length * 3 + rand(-3, 3), 34, 56);
+    state.pendingConsultazioni = null;
+    try { finishGovernmentCabinetSetup(); } catch (e) { if (window.console) console.error(e); }
+    var txt = "Nasce il " + gcFormulaLabel(formula) + " guidato da " + (head === "player" ? "te (" + p.name + ")" : state.govEntity.premierName + " (" + gcName(head) + ")") + ", sostenuto da " + members.map(gcName).join(", ") + ". " +
+      (formula === "scopo" ? "È un governo a tempo: legge di bilancio e legge elettorale, poi si torna a votare entro " + GC_SCOPO_WEEKS + " settimane (settimana " + state.nextElectionTurn + ")." : "È una nuova maggioranza politica: può durare fino alla fine della legislatura.") +
+      (members.indexOf("player") !== -1 ? " Il tuo partito è al governo." : " Il tuo partito resta all'opposizione.") + (how ? " " + how : "");
+    state.log.unshift({ week: state.turn, title: formula === "scopo" ? "Nasce un governo di scopo" : "Nasce un nuovo governo", choiceLabel: label, result: txt, headlines: [], type: "istituzioni", cat: "Mandato Esplorativo" });
+    return txt;
+  }
+  function gcFail(why) {
+    var semestre = isSemestreBianco(), txt;
+    if (semestre) {
+      state.consensoGoverno = 22;
+      txt = why + " Nel semestre bianco le Camere non si possono sciogliere: il governo uscente resta per gli affari correnti fino alla fine del semestre.";
+      state.log.unshift({ week: state.turn, title: "Semestre Bianco: governo per gli affari correnti", choiceLabel: "", result: txt, headlines: [], type: "istituzioni", cat: "Mandato Esplorativo" });
+    } else {
+      state.snapElectionPending = true;
+      state.nextElectionTurn = state.turn + 8;
+      try { applyGovernmentCollapseLeadershipShock(); } catch (e) {}
+      txt = why + " Il Presidente della Repubblica scioglie le Camere: si vota tra 8 settimane.";
+      state.log.unshift({ week: state.turn, title: "Mandato Esplorativo fallito: Camere sciolte", choiceLabel: "", result: txt, headlines: [], type: "istituzioni", cat: "Mandato Esplorativo" });
+    }
+    return txt;
+  }
+  function gcCpuOutcome(formula, opts, intro) {
+    var r = gcCpuAttempt(formula, opts);
+    if (r && r.ok) return intro + gcInstall(formula, r.lead, r.members, r.refused.length ? "Hanno detto no: " + r.refused.map(gcName).join(", ") + "." : "");
+    return gcFail(intro + "Nessuna maggioranza: " + (r ? gcName(r.lead) + " non trova abbastanza partiti disposti a sostenerlo." : "non c'è un gruppo in grado di guidare un governo."));
+  }
+
+  // --- 2. La trattativa: un partito alla volta, con il conto dei seggi ---
+  function gcNegDossier() {
+    var N = state.crisisNeg; if (!N) return null;
+    var p = state.player, S = gcSeats();
+    var cam = gcSum(S.camera, N.members), sen = gcSum(S.senato, N.members), hC = gcHalf(S.camera), hS = gcHalf(S.senato);
+    var ok = cam >= hC && sen >= hS;
+    var cands = Object.keys(S.camera).concat(Object.keys(S.senato)).filter(function (id, i, a) { return a.indexOf(id) === i && id !== "player" && partyById(id) && N.members.indexOf(id) === -1 && N.rejected.indexOf(id) === -1; })
+      .sort(function (a, b) { return (S.camera[b] || 0) - (S.camera[a] || 0); });
+    var choices = cands.map(function (id) {
+      var x = gcChance(id, N.members, N.formula), co = gcCoalOf(id);
+      return { label: "Proponi a " + gcName(id) + " di entrare (+" + (S.camera[id] || 0) + " Camera, +" + (S.senato[id] || 0) + " Senato)", hint: gcChanceLabel(x) + " (" + Math.round(x * 100) + "%)" + (co && co !== p.allianceId ? " · tratti con il solo partito, non con tutta " + careerBlocLabel(co) : ""), gcProp: id, effects: {}, result: "" };
+    });
+    choices.push(ok ? { label: "Forma il governo", hint: "Hai i numeri: Camera " + cam + "/" + hC + ", Senato " + sen + "/" + hS, gcConclude: true, effects: {}, result: "" }
+      : { label: "Rinuncia all'incarico", hint: "Rimetti il mandato al Colle: tenterà un altro gruppo, altrimenti si vota", gcGiveUp: true, effects: {}, result: "" });
+    if (ok) choices.push({ label: "Rinuncia all'incarico", hint: "Anche con i numeri puoi tirarti indietro: tenterà un altro gruppo, altrimenti si vota", gcGiveUp: true, effects: {}, result: "" });
+    return {
+      id: "ai_dynamic", kind: "situazione", localDynamic: false, cat: "Mandato Esplorativo", gcNeg: true,
+      eyebrow: "Incarico per un " + gcFormulaLabel(N.formula) + " — Camera " + cam + "/" + hC + " · Senato " + sen + "/" + hS,
+      title: N.formula === "scopo" ? "Trattativa per un governo di scopo" : "Trattativa per una nuova maggioranza",
+      brief: "Hai ricevuto l'incarico per un " + gcFormulaLabel(N.formula) + (N.formula === "scopo" ? " (a tempo: " + GC_SCOPO_WEEKS + " settimane, poi si vota)" : "") + ". Proponi l'ingresso ai partiti uno per uno: ogni partito decide per conto suo, anche se fa parte di una coalizione. " +
+        "Nel governo per ora: " + N.members.map(gcName).join(", ") + ". " + (ok ? "Hai la maggioranza in entrambe le Camere." : "Mancano " + Math.max(0, hC - cam) + " seggi alla Camera e " + Math.max(0, hS - sen) + " al Senato.") +
+        (N.rejected.length ? " Hanno detto no: " + N.rejected.map(gcName).join(", ") + "." : "") + (N.last ? " " + N.last : ""),
+      choices: choices
+    };
+  }
+  function gcOpenNeg(formula, label) {
+    var p = state.player;
+    state.crisisNeg = { formula: formula, members: ["player"], rejected: [], turn: state.turn };
+    var txt = "Il Presidente della Repubblica ti affida l'incarico per un " + gcFormulaLabel(formula) + ". Ora tocca a te trovare i numeri, partito per partito.";
+    state.crisisNeg.last = txt;
+    state.log.unshift({ week: state.turn, title: "Incarico a " + p.name, choiceLabel: label, result: txt, headlines: [], type: "istituzioni", cat: "Mandato Esplorativo" });
+    return txt;
+  }
+  function gcShowNeg() { state.aiDynamicDossier = gcNegDossier(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; }
+  function gcPropose(id) {
+    var N = state.crisisNeg; if (!N) return;
+    var x = gcChance(id, N.members, N.formula);
+    if (Math.random() < x) { N.members.push(id); N.last = "✅ " + gcName(id) + " accetta di entrare nel governo."; if (state.partyRelations) state.partyRelations[id] = clamp((state.partyRelations[id] || 50) + 3, 0, 100); }
+    else { N.rejected.push(id); N.last = "❌ " + gcName(id) + " dice no."; }
+  }
+  // Le proposte non fanno passare la settimana: il dossier si aggiorna subito con il nuovo conto.
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest(".choice-btn[data-choice]");
+    if (!b) return;
+    var d = typeof currentDossier === "function" ? currentDossier() : null;
+    if (!d || !(d.gcNeg || d.gcMandato)) return;
+    var ch = d.choices[parseInt(b.getAttribute("data-choice"), 10)];
+    if (!ch) return;
+    if (d.gcNeg && ch.gcProp) { e.stopImmediatePropagation(); e.preventDefault(); gcPropose(ch.gcProp); gcShowNeg(); save(); render(); return; }
+    if (d.gcMandato && (ch.gcStart === "politico" || ch.gcStart === "scopo")) {
+      e.stopImmediatePropagation(); e.preventDefault();
+      gcOpenNeg(ch.gcStart, ch.label); gcShowNeg(); save(); render();
+    }
+  }, true);
+
+  var gcOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    if (!dossier || !(dossier.gcMandato || dossier.gcNeg) || !choice) return gcOrigResolve.apply(this, arguments);
+    var p = state.player, txt = "";
+    if (choice.gcStart === "politico" || choice.gcStart === "scopo") {
+      txt = gcOpenNeg(choice.gcStart, choice.label);
+      state.resultData = { resultText: txt + " La trattativa riprende la settimana prossima.", headlines: [] };
+      return;
+    }
+    if (choice.gcProp) { gcPropose(choice.gcProp); state.resultData = { resultText: state.crisisNeg.last || "", headlines: [] }; return; }
+    if (choice.gcConclude) {
+      var N = state.crisisNeg; state.crisisNeg = null;
+      txt = gcInstall(N.formula, "player", N.members, N.rejected.length ? "Hanno detto no: " + N.rejected.map(gcName).join(", ") + "." : "");
+    } else if (choice.gcGiveUp) {
+      var N2 = state.crisisNeg; state.crisisNeg = null;
+      txt = gcCpuOutcome(N2 ? N2.formula : "politico", {}, "Rimetti l'incarico. Il Colle prova con il primo gruppo parlamentare. ");
+    } else if (choice.gcStart === "scopo_altri") txt = gcCpuOutcome("scopo", { withPlayer: true }, "Offri il sostegno a un governo di scopo. ");
+    else if (choice.gcStart === "fuori") txt = gcCpuOutcome("politico", {}, "Resti fuori dalla trattativa. ");
+    else if (choice.gcStart === "elezioni") txt = gcCpuOutcome("politico", { penalty: 0.3 }, "Chiedi di tornare al voto. ");
+    try { (["reputazione", "visibilita"]).forEach(function (k) { if (choice.effects && choice.effects[k]) p[k] = clamp(p[k] + choice.effects[k], 0, 100); }); } catch (e) {}
+    state.resultData = { resultText: txt, headlines: [] };
+  };
+  // Dopo "Chiedi l'incarico" o se la trattativa resta aperta a cavallo di settimana, il dossier torna subito.
+  var gcOrigNoConf = noConfVoteDossierIfDue;
+  noConfVoteDossierIfDue = function () {
+    if (state.crisisNeg) return gcNegDossier();
+    return gcOrigNoConf.apply(this, arguments);
+  };
+  // Il governo nato dalla trattativa ha come premier chi l'ha formato, anche se il suo gruppo non è il più grande.
+  var gcOrigPremierFor = cprimPremierFor;
+  cprimPremierFor = function (memberIds) {
+    var ge = state.govEntity;
+    if (ge && ge.premierHead && memberIds.indexOf(ge.premierHead) !== -1 && ge.formedTurn !== undefined) return ge.premierHead;
+    return gcOrigPremierFor.apply(this, arguments);
+  };
+
+  // --- 3. Dopo il voto: trattare anche con i singoli partiti di una coalizione ---
+  var gcOrigResolveElection = resolveElection;
+  resolveElection = function () {
+    var r = gcOrigResolveElection.apply(this, arguments);
+    try {
+      var neg = state.pendingGovFormationNegotiation;
+      if (neg && neg.candidates && neg.seatsById) {
+        var extra = [];
+        neg.candidates.forEach(function (c) {
+          if (!c.isCoalition || !c.members || c.members.length < 2) return;
+          c.label = c.label + " (tutta la coalizione)";
+          c.members.forEach(function (mid) {
+            if (mid === "player" || !partyById(mid)) return;
+            var s = neg.seatsById[mid] || { camera: 0, senato: 0 };
+            if (s.camera + s.senato <= 0) return;
+            var fits = gcSpread(neg.governingMemberIds.concat([mid])) <= COALITION_IDEOLOGY_GAP_LIMIT + 0.5;
+            extra.push({ id: mid, label: partyById(mid).name + " (solo il partito, lascia " + c.label.replace(" (tutta la coalizione)", "") + ")", members: [mid], isCoalition: false, fits: fits, acceptChance: fits ? 0.55 : 0.12, seats: s, fromCoal: c.id });
+          });
+        });
+        neg.candidates = neg.candidates.concat(extra);
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var gcOrigResolve2 = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    var neg = state.pendingGovFormationNegotiation;
+    var tgt = dossier && dossier.id === "gov_formation_negotiation" && neg && choice && choice.negotiateTargetId ? neg.candidates.filter(function (c) { return c.id === choice.negotiateTargetId; })[0] : null;
+    // Un partito che lascia la propria coalizione per entrare al governo con te ci pensa di più (55%).
+    if (tgt && tgt.fromCoal && tgt.fits && Math.random() > 0.67) { tgt.fits = false; tgt.acceptChance = 0; }
+    gcOrigResolve2.apply(this, arguments);
+    try {
+      var n2 = state.pendingGovFormationNegotiation;
+      if (tgt && n2 && n2.governingMemberIds.indexOf(tgt.members[0]) !== -1) {
+        // chi è entrato non si può più proporre di nuovo, né da solo né con la sua coalizione
+        n2.candidates = n2.candidates.filter(function (c) { return !(c.members || []).some(function (m) { return n2.governingMemberIds.indexOf(m) !== -1; }); });
+        if (tgt.fromCoal) gcDetach(tgt.id, tgt.fromCoal);
+      }
+    } catch (e) { if (window.console) console.error(e); }
+  };
+  function gcDetach(pid, coalId) {
+    if (COALITIONS[coalId]) COALITIONS[coalId].members = COALITIONS[coalId].members.filter(function (m) { return m !== pid; });
+    else removePartyFromCoalitions(pid);
+    if (state.partyRelations) (coalitionById(coalId) ? liveCoalitionMemberIds(coalitionById(coalId)) : []).forEach(function (m) { state.partyRelations[m] = clamp((state.partyRelations[m] || 50) - 4, 0, 100); });
+  }
+
+  // --- 4. In legislatura: alleanza elettorale con un singolo partito di un'altra coalizione ---
+  function gcPoach(pid) {
+    var p = state.player, party = partyById(pid), from = gcCoalOf(pid);
+    if (!party || !from || from === p.allianceId) return;
+    if (!p.coalitionInviteCooldowns) p.coalitionInviteCooldowns = {};
+    if (state.turn < (p.coalitionInviteCooldowns[pid] || 0)) return;
+    p.coalitionInviteCooldowns[pid] = state.turn + 10;
+    var rel = state.partyRelations && state.partyRelations[pid] !== undefined ? state.partyRelations[pid] : 50;
+    var incompatible = !!(party.familyId && wouldExceedCoalitionSpread(currentCoalitionFamilyIds(), party.familyId));
+    var fromLabel = careerBlocLabel(from);
+    var prob = incompatible ? (rel >= CORDIALE_RELATION_THRESHOLD ? clamp(0.03 + rel / 400, 0.03, 0.2) : 0) : clamp(0.04 + rel / 200, 0.04, 0.6);
+    if (Math.random() >= prob) {
+      p.reputazione = clamp(p.reputazione - rand(0.5, 1.5), 0, 100);
+      var no = party.name + " non lascia " + fromLabel + (incompatible && !prob ? ": le vostre linee sono troppo distanti." : " per allearsi con te, per ora.");
+      state.log.unshift({ week: state.turn, title: "Proposta di alleanza respinta", choiceLabel: party.name, result: no, headlines: [], type: "dossier", cat: "Strategia Elettorale" });
+      showSaveStatus(no, true); return;
+    }
+    gcDetach(pid, from);
+    if (!state.dynamicCoalitions) state.dynamicCoalitions = [];
+    if (p.allianceId && COALITIONS[p.allianceId]) COALITIONS[p.allianceId].members.push(pid);
+    else {
+      var own = p.allianceId ? state.dynamicCoalitions.filter(function (c) { return c.id === p.allianceId; })[0] : null;
+      if (own) { own.members.push(pid); own.label = own.label + " – " + party.name; }
+      else {
+        var cid = "dyn_coal_player_" + state.turn;
+        state.dynamicCoalitions.push({ id: cid, label: p.name + " – " + party.name, familyId: party.familyId || null, members: [pid] });
+        p.allianceId = cid;
+        if (!state.coalitionTrust) state.coalitionTrust = {};
+        state.coalitionTrust[cid] = initialCoalitionTrust(cid);
+      }
+    }
+    p.reputazione = clamp(p.reputazione + rand(1, 3), 0, 100);
+    var yes = party.name + " lascia " + fromLabel + " e si allea con te: alle prossime politiche correrete insieme. Gli ex alleati non la prendono bene.";
+    state.log.unshift({ week: state.turn, title: "Un partito cambia coalizione", choiceLabel: party.name, result: yes, headlines: [], type: "dossier", cat: "Strategia Elettorale" });
+    showSaveStatus(yes, false);
+  }
+  var gcOrigCoalPanel = renderCoalitionPanel;
+  renderCoalitionPanel = function () {
+    var html = gcOrigCoalPanel.apply(this, arguments);
+    try {
+      var p = state.player; if (!p) return html;
+      if (!p.coalitionInviteCooldowns) p.coalitionInviteCooldowns = {};
+      var list = activeParties().filter(function (pt) { var co = gcCoalOf(pt.id); return co && co !== p.allianceId; })
+        .sort(function (a, b) { return (state.parties[b.id] || 0) - (state.parties[a.id] || 0); });
+      if (!list.length) return html;
+      var box = '<details class="log" style="margin-top:.8rem"><summary>Tratta con un singolo partito di un\'altra coalizione<span>▾</span></summary><p class="ci-hint">Non devi allearti per forza con un\'intera coalizione: puoi chiedere a un solo partito di lasciare la sua e correre con te. È più difficile di un invito normale, e gli ex alleati se la legano al dito.</p><div class="option-grid">' +
+        list.map(function (pt) {
+          var w = (p.coalitionInviteCooldowns[pt.id] || 0) - state.turn, rel = Math.round(state.partyRelations && state.partyRelations[pt.id] !== undefined ? state.partyRelations[pt.id] : 50);
+          var inc = pt.familyId && wouldExceedCoalitionSpread(currentCoalitionFamilyIds(), pt.familyId);
+          return '<button type="button" class="option-card" data-gc-poach="' + pt.id + '"' + (w > 0 ? " disabled" : "") + '><span class="olabel">Chiedi a ' + fxEsc(pt.name) + "</span><span class=\"odesc\">Oggi in " + fxEsc(careerBlocLabel(gcCoalOf(pt.id))) + " · " + fmt1(state.parties[pt.id] || 0) + "% · " +
+            (w > 0 ? "riprova tra " + w + " settimane" : inc && rel < CORDIALE_RELATION_THRESHOLD ? "troppo lontano: rifiuterà" : "vicinanza " + rel + "/100") + "</span></button>";
+        }).join("") + "</div></details>";
+      var i = html.lastIndexOf("</section>");
+      return i === -1 ? html + box : html.slice(0, i) + box + html.slice(i);
+    } catch (e) { return html; }
+  };
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-gc-poach]");
+    if (!b || b.disabled || !state.player || state.career) return;
+    gcPoach(b.getAttribute("data-gc-poach")); save(); render();
   });
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
