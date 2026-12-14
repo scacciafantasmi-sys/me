@@ -14494,7 +14494,7 @@
           } else {
             fields.push({
               key: pick.key, label: pick.label, mode: "coalition",
-              partnerName: m.name, partnerColor: m.color, proposalNoun: pick.noun,
+              partnerId: m.id, partnerName: m.name, partnerColor: m.color, proposalNoun: pick.noun,
               decided: null, chosenText: null
             });
           }
@@ -49164,7 +49164,7 @@
             // si espande direttamente nei suoi 10 punti vincenti, tutti marcati come programma di coalizione.
             if (f.mode === "coalition_ballot") {
               f.winners.forEach(function (w) {
-                chapters.push({ key: w.key, label: w.label, text: w.text, source: "coalizione" });
+                chapters.push({ key: w.key, label: w.label, text: w.text, source: "coalizione", proposerId: w.proposerId, noun: w.noun });
               });
               return;
             }
@@ -49174,7 +49174,10 @@
             // meno che f.forCoalition non lo segnali come un punto aggiuntivo del secondo giro di
             // coalizione (vedi buildProgramMeetingFields), che finisce invece nel Programma di Coalizione.
             var source = (f.mode === "coalition" || f.forCoalition) ? "coalizione" : (f.mode === "player" || f.mode === "proposal") ? "leader" : "tesserati";
-            chapters.push({ key: f.key, label: f.label, text: f.chosenText, source: source });
+            // proposerId/noun: servono al Patto di coalizione (chi aspetta quale punto, e quale legge lo realizza)
+            chapters.push({ key: f.key, label: f.label, text: f.chosenText, source: source,
+              proposerId: f.mode === "coalition" ? (f.partnerId || null) : "player",
+              noun: f.mode === "coalition" ? f.proposalNoun : (f.chosenLabel || (f.choices && f.choices[0] && f.choices[0].label) || "").toLowerCase() });
           });
           p.electoralProgram = { draftedAtTurn: state.turn, chapters: chapters, notes: pm.notes || "" };
           p.electoralProgramOffered = true;
@@ -51038,6 +51041,8 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "14 dicembre 2026", m: "partito", t: "Nuovi partiti possono entrare nel Centrodestra e nel Campo Largo", x: "I due poli non restano più fermi ai tre partiti di partenza. Noi Moderati, il Partito Liberal Democratico, Italia Domani e Sud chiama Nord possono aprire una trattativa per entrare nel Centrodestra; Più Uno, +Europa, Italia Viva, i Radicali e (più di rado) Azione per entrare nel Campo Largo. Succede raramente a metà legislatura, più spesso nell'ultimo anno prima delle politiche e soprattutto in campagna elettorale. La trattativa dura qualche settimana e può saltare (collegi, premiership, veti). Se sei in quella coalizione, l'ultima parola è tua: accogli, accogli con pochi collegi, o metti il veto." },
+    { d: "14 dicembre 2026", m: "partito", t: "Il programma di coalizione ora è un patto vero", x: "Quando sei in una coalizione, il programma comune diventa un patto con conseguenze, nella pagina Alleanze. Ogni alleato ha i suoi punti e una linea rossa: se il programma resta indietro rispetto alla legislatura, i rapporti calano e arriva l'ultimatum. Al governo porti i punti in Consiglio dei ministri (con un voto vero in Aula), puoi offrire uno scambio di voti o un ministero in cambio di una rinuncia. All'opposizione il patto diventa la base delle mozioni unitarie, e chi rompe il fronte paga nei sondaggi. Votare contro una legge che realizza un punto del patto costa reputazione. A metà legislatura c'è il vertice di verifica: rilancio, rinegoziazione, rimpasto o tirare dritto. A fine legislatura arriva il bilancio delle promesse." },
     { d: "14 dicembre 2026", m: "tutte", t: "Si parte dal 1 dicembre 2026", x: "Le partite nuove, sia di partito sia di carriera, iniziano nella settimana del 1-7 dicembre 2026. Le partite già salvate restano con le loro date." },
     { d: "14 dicembre 2026", m: "partito", t: "La mappa d'Italia nella pagina Parlamento", x: "Nella pagina Parlamento, subito sotto il Quadro parlamentare, c'è una mappa vera delle 20 regioni. Con «Chi governa» vedi lo schieramento di ogni giunta regionale, con «Orientamento e sondaggi» chi è avanti regione per regione, e con «Comuni» i capoluoghi colorati per chi li amministra. Toccando una regione vedi il presidente, la giunta con gli assessori e i loro partiti, le stime di voto per coalizione e per partito e come aveva votato alle ultime politiche. Più sotto trovi ogni città con sindaco, giunta comunale, risultato delle ultime comunali e voto alle politiche. In campagna elettorale la mappa si apre da sola sui sondaggi, e le regioni che votano a breve lampeggiano. I capoluoghi tornano al voto ogni cinque anni e possono cambiare colore. Tutti i nomi di sindaci e assessori sono inventati." },
     { d: "14 dicembre 2026", m: "partito", t: "Le guerre vere: schierarsi senza mandare soldati", x: "Nella pagina Estero (Europa e Mondo) trovi le guerre reali in corso: Ucraina, Gaza e Medio Oriente, Sudan. Puoi schierarti in modo netto con una delle parti o scegliere l'equidistanza. Al governo puoi mandare aiuti umanitari, varare sanzioni, inviare forniture militari senza soldati, richiamare l'ambasciatore, ospitare colloqui di pace a Roma, riconoscere lo Stato di Palestina o spingere l'Ucraina verso l'UE. All'opposizione presenti mozioni e porti il partito in piazza. Ogni guerra ha un'intensità che si muove: può degenerare in escalation, calare fino a una tregua e chiudersi con un accordo di pace, o riaccendersi." },
@@ -64778,6 +64783,531 @@
       var side = document.querySelector(".im-side"); if (side && window.innerWidth < 820) side.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   });
+
+  // ---------- Patto di coalizione: il programma comune diventa un impegno che pesa ----------
+  // Richiesto: il Programma di Coalizione restava un documento da leggere, senza conseguenze dopo il voto.
+  // Ora diventa il Patto di coalizione (pagina Alleanze):
+  // 1) al governo è l'agenda: ogni punto si porta in Consiglio dei ministri e poi in Aula, con un voto
+  //    vero sui seggi; anche le leggi approvate per altre strade che realizzano un punto lo spuntano;
+  // 2) lealtà: ogni alleato guarda i propri punti. Quando li vede realizzati i rapporti salgono; se
+  //    restano fermi i rapporti calano. Con rapporti bassi un alleato vota contro le tue leggi e alla fine
+  //    lascia la coalizione (meccanica già esistente, guidata dagli stessi rapporti);
+  // 3) trattativa: ogni alleato ha una linea rossa con scadenza. Esiste lo scambio «il vostro voto sulla
+  //    mia prossima legge in cambio di priorità al vostro punto». Al governo esiste anche il ministero in
+  //    cambio di una rinuncia;
+  // 4) coerenza: votare contro una legge che realizza un punto firmato costa reputazione e sondaggi; un
+  //    programma fermo finisce sui giornali; a fine legislatura arriva il bilancio delle promesse;
+  // 5) in opposizione il programma comune è la base delle mozioni unitarie, e chi rompe il fronte paga;
+  // 6) a metà legislatura c'è il vertice di verifica: rilancio, rinegoziazione, rimpasto o si tira dritto.
+  var CP_STATUS = { todo: "⏳ Da fare", wip: "🛠️ Avviato", done: "✅ Realizzato", off: "↩️ Ritirato" };
+  function cpPact() { var p = state.player; return p && p.coalPact && !p.coalPact.closed ? p.coalPact : null; }
+  function cpRel(id) { if (!state.partyRelations) state.partyRelations = {}; return state.partyRelations[id] !== undefined ? state.partyRelations[id] : 50; }
+  function cpAddRel(id, d) { if (id === "player" || !id) return; if (!state.partyRelations) state.partyRelations = {}; state.partyRelations[id] = clamp(cpRel(id) + d, 0, 100); }
+  function cpName(id) { if (id === "player") return state.player ? state.player.name : "Tu"; var pt = partyById(id); return pt ? (pt.short || pt.name) : String(id); }
+  function cpFullName(id) { if (id === "player") return state.player ? state.player.name : "Tu"; var pt = partyById(id); return pt ? pt.name : String(id); }
+  function cpGov() { var p = state.player; return !!(p && p.parliamentRole === "governo"); }
+  function cpLog(title, label, text) { state.log.unshift({ week: state.turn, title: title, choiceLabel: label, result: text, headlines: [], type: "cronaca", cat: "Strategia Elettorale" }); }
+  function cpAllies(pc) { return Object.keys(pc.allies || {}); }
+  function cpDoneShare(pc, id) {
+    var mine = pc.chapters.filter(function (c) { return c.proposerId === id && c.status !== "off"; });
+    if (!mine.length) return 1;
+    return mine.filter(function (c) { return c.status === "done"; }).length / mine.length;
+  }
+  function cpProgress(pc) { var len = Math.max(1, pc.endTurn - pc.startTurn); return clamp((state.turn - pc.startTurn) / len, 0, 1); }
+  // Dai capitoli del programma scritto (o, se manca, da uno scrutinio fatto adesso tra i partner).
+  // un punto proprio per l'alleato, diverso da quelli già nel patto (due alleati della stessa famiglia
+  // non devono ritrovarsi con la stessa identica bandiera)
+  function cpOwnChapter(pt, chapters) {
+    var themes = (FAMILY_SIGNATURE_THEMES[pt.familyId] || []).concat(["economia", "lavoro", "sanita", "scuola", "ambiente"]), key = null, noun = null;
+    for (var ti = 0; ti < themes.length && !key; ti++) {
+      var nn = String(familyNoun(pt.familyId, themes[ti]) || "").toLowerCase();
+      if (nn && !chapters.some(function (c) { return c.noun === nn; })) { key = themes[ti]; noun = nn; }
+    }
+    if (!key) { key = themes[0] || "economia"; noun = String(familyNoun(pt.familyId, key) || key).toLowerCase(); }
+    var ch = { key: key, label: PROGRAM_THEME_LABELS[key] || key, noun: noun, proposerId: pt.id, status: "todo" };
+    chapters.push(ch); return ch;
+  }
+  function cpBuild(p, coal) {
+    var partners = activeParties().filter(function (ap) { return liveCoalitionMemberIds(coal).indexOf(ap.id) !== -1; });
+    if (!partners.length) return null;
+    var chapters = [], prog = p.electoralProgram, fromProgram = false;
+    if (prog && prog.chapters && state.lastElectionTurn != null && prog.draftedAtTurn >= state.lastElectionTurn - 30) {
+      prog.chapters.filter(function (c) { return c.source === "coalizione"; }).forEach(function (c) {
+        var pid = c.proposerId;
+        if (!pid) {
+          var m = /Punto proposto da (.+?)[:]/.exec(c.text) || /Punto proposto da (.+?) e accolto/.exec(c.text) || /mediato con (.+?):/.exec(c.text);
+          if (/Punto proposto dal partito|Punto aggiuntivo proposto dal partito/.test(c.text)) pid = "player";
+          else if (m) { var hit = partners.filter(function (pt) { return pt.name === m[1]; })[0]; pid = hit ? hit.id : null; }
+        }
+        if (!pid) pid = partners[0].id;
+        var noun = c.noun || (/: (.+?)\.?$/.exec(c.text) || [])[1] || c.label;
+        chapters.push({ key: c.key, label: c.label, noun: String(noun).replace(/\.$/, "").toLowerCase(), proposerId: pid, status: "todo" });
+      });
+      fromProgram = chapters.length > 0;
+    }
+    if (!chapters.length) {
+      var ballot = buildCoalitionProgramBallot(p, partners);
+      ballot.winners.forEach(function (w) { chapters.push({ key: w.key, label: w.label, noun: String(w.noun).toLowerCase(), proposerId: w.proposerId, status: "todo" }); });
+    }
+    // niente punti doppi: lo stesso impegno compare una volta sola, a nome di chi l'ha proposto per primo
+    var seenNoun = {};
+    chapters = chapters.filter(function (c) { if (seenNoun[c.noun]) return false; seenNoun[c.noun] = true; return true; });
+    var allies = {}, endTurn = state.nextElectionTurn > state.turn + 20 ? state.nextElectionTurn : state.turn + 260;
+    partners.forEach(function (pt) {
+      var own = chapters.filter(function (c) { return c.proposerId === pt.id; });
+      if (!own.length) own = [cpOwnChapter(pt, chapters)];
+      var red = own[Math.floor(Math.random() * own.length)];
+      red.red = true;
+      allies[pt.id] = { redDue: state.turn + Math.round((endTurn - state.turn) * 0.6), swap: null, ministry: false, warned: false };
+    });
+    return { allianceId: p.allianceId, label: coal.label, startTurn: state.turn, endTurn: endTurn, electionTurn: state.lastElectionTurn, fromProgram: fromProgram,
+      chapters: chapters, allies: allies, cd: {}, midDone: false, mozioni: 0, staleNewsTurn: 0 };
+  }
+  function cpClose(pc, why) {
+    var p = state.player; pc.closed = true;
+    var valid = pc.chapters.filter(function (c) { return c.status !== "off"; }), done = valid.filter(function (c) { return c.status === "done"; }).length;
+    var ratio = valid.length ? done / valid.length : 0, text;
+    if (pc.govWeeks > 26 && ratio >= 0.6) { p.reputazione = clamp(p.reputazione + 3, 0, 100); text = "Bilancio del patto di coalizione: " + done + " punti realizzati su " + valid.length + ". Promesse mantenute, e gli elettori se ne ricordano."; }
+    else if (pc.govWeeks > 26 && ratio < 0.3) { p.reputazione = clamp(p.reputazione - 4, 0, 100); p.sondaggi = clamp(p.sondaggi - 0.5, 0, playerPollCap()); text = "Bilancio del patto di coalizione: appena " + done + " punti realizzati su " + valid.length + ". I giornali parlano di promesse mancate."; }
+    else text = "Bilancio del patto di coalizione: " + done + " punti realizzati su " + valid.length + ".";
+    cpLog("Si chiude il patto di coalizione", why, text);
+    if (!p.coalPactHistory) p.coalPactHistory = [];
+    p.coalPactHistory.unshift({ label: pc.label, from: pc.startTurn, to: state.turn, done: done, total: valid.length, why: why });
+    if (p.coalPactHistory.length > 6) p.coalPactHistory.length = 6;
+  }
+  function cpMark(pc, c, how) {
+    if (c.status === "done" || c.status === "off") return;
+    c.status = "done"; c.doneTurn = state.turn;
+    if (c.proposerId !== "player") { cpAddRel(c.proposerId, c.red ? 12 : 6); }
+    cpAllies(pc).forEach(function (id) { if (id !== c.proposerId) cpAddRel(id, 1.5); });
+    var sw = pc.allies[c.proposerId] && pc.allies[c.proposerId].swap;
+    if (sw && sw.chapterIdx === pc.chapters.indexOf(c)) pc.allies[c.proposerId].swap = null;
+    cpLog("Patto di coalizione: punto realizzato", c.label, capitalizeFirst(c.noun) + ": " + how + (c.proposerId !== "player" ? " " + cpFullName(c.proposerId) + " lo rivendica come una vittoria" + (c.red ? " (era la sua linea rossa)." : ".") : ""));
+  }
+  // Leggi approvate per qualunque strada: se realizzano un punto del patto, lo spuntano.
+  var cpOrigRecord = recordEnactedPolicy;
+  recordEnactedPolicy = function (title, note, metric) {
+    var r = cpOrigRecord.apply(this, arguments);
+    try {
+      var pc = cpPact(); if (pc) {
+        var hay = ((title || "") + " " + (note || "")).toLowerCase();
+        pc.chapters.forEach(function (c) { if (c.status !== "done" && c.status !== "off" && c.noun && c.noun.length > 6 && hay.indexOf(c.noun) !== -1) cpMark(pc, c, "approvato in Parlamento."); });
+        // una tua legge approvata "consuma" gli scambi di voti in corso (l'alleato ha votato sì)
+        if (/^Legge approvata: /.test(note || "")) cpAllies(pc).forEach(function (id) { var sw = pc.allies[id].swap; if (sw) sw.used = true; });
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  // Lo scambio di voti: l'alleato vota sì alla tua prossima legge.
+  var cpOrigStance = lawPartyStance;
+  lawPartyStance = function (pt, law) {
+    var s = cpOrigStance.apply(this, arguments);
+    try {
+      var pc = cpPact(); if (pc && law && law.proposerId === "player" && pc.allies[pt.id]) {
+        var a = pc.allies[pt.id];
+        if (a.swap && !a.swap.used) s = Math.max(s, 0.7);
+        if (cpRel(pt.id) < 30) s -= 0.25; // un alleato scontento si fa sentire in Aula
+      }
+    } catch (e) {}
+    return s;
+  };
+  // Il voto in Aula per un punto portato in Consiglio dei ministri.
+  function cpBringToCdm(i) {
+    var pc = cpPact(), p = state.player; if (!pc || !cpGov()) return;
+    var c = pc.chapters[i]; if (!c || c.status === "done" || c.status === "off") return;
+    if ((pc.cd.cdm || 0) > state.turn) return;
+    pc.cd.cdm = state.turn + 4;
+    var propFam = c.proposerId === "player" ? p.family : ((partyById(c.proposerId) || {}).familyId);
+    var law = { title: "Disegno di legge del governo: " + c.noun, proposerId: c.proposerId, proposerFamily: propFam, pressure: c.status === "wip" ? 0.12 : 0.05 };
+    var res = lawVoteResolve(law, "si", 0);
+    if (state.bilancioStato) spesaUnaTantum(0.4);
+    if (res.passed) {
+      var m = THEME_TO_NATIONAL_METRIC[c.key]; if (m) applyCountryMetricDelta(m, rand(0.15, 0.35));
+      state.consensoGoverno = clamp((state.consensoGoverno || 50) + rand(0.8, 2), 0, 100);
+      recordEnactedPolicy(capitalizeFirst(c.noun), "Punto del patto di coalizione approvato dal Parlamento su proposta del governo.", m);
+      if (c.status !== "done") cpMark(pc, c, "il disegno di legge del governo passa in Aula.");
+      showSaveStatus("Approvato: " + c.noun + ".", false);
+    } else {
+      c.status = "wip";
+      state.consensoGoverno = clamp((state.consensoGoverno || 50) - rand(0.5, 1.5), 0, 100);
+      cpLog("Patto di coalizione: il governo va sotto in Aula", c.label, "Il disegno di legge su " + c.noun + " viene respinto. " + lawScrutinioText(res) + " Il punto resta avviato: si può riprovare.");
+      showSaveStatus("Respinto in Aula: " + c.noun + ".", true);
+    }
+  }
+  function cpSwap(id) {
+    var pc = cpPact(); if (!pc || !pc.allies[id]) return; var a = pc.allies[id];
+    if (a.swap) return;
+    var idx = -1; pc.chapters.forEach(function (c, i) { if (idx === -1 && c.proposerId === id && c.status !== "done" && c.status !== "off") idx = i; });
+    if (idx === -1) return;
+    a.swap = { turn: state.turn, due: state.turn + 20, chapterIdx: idx, used: false };
+    cpAddRel(id, 3);
+    cpLog("Scambio di voti con " + cpFullName(id), pc.chapters[idx].label, cpFullName(id) + " voterà sì alla tua prossima legge. In cambio ti impegni a realizzare entro 20 settimane il loro punto: " + pc.chapters[idx].noun + ".");
+  }
+  function cpMinistry(id) {
+    var pc = cpPact(); if (!pc || !cpGov() || !pc.allies[id] || pc.allies[id].ministry) return;
+    var c = pc.chapters.filter(function (x) { return x.proposerId === id && !x.red && x.status !== "done" && x.status !== "off"; })[0];
+    if (!c) return;
+    pc.allies[id].ministry = true; c.status = "off";
+    cpAddRel(id, 4); state.consensoGoverno = clamp((state.consensoGoverno || 50) - 1, 0, 100);
+    cpLog("Un ministero in cambio di una rinuncia", cpFullName(id), cpFullName(id) + " ottiene un posto in più al governo e ritira dal patto il punto su " + c.noun + ". Meno impegni da mantenere, ma l'opinione pubblica parla di poltrone.");
+  }
+  function cpMotion(i) {
+    var pc = cpPact(), p = state.player; if (!pc || cpGov()) return;
+    var c = pc.chapters[i]; if (!c || c.status === "off") return;
+    if ((pc.cd.mozione || 0) > state.turn) return;
+    pc.cd.mozione = state.turn + 8; pc.mozioni++;
+    p.visibilita = clamp((p.visibilita || 0) + 2.5, 0, 100);
+    if (c.proposerId !== "player") cpAddRel(c.proposerId, 4);
+    cpAllies(pc).forEach(function (id) { if (id !== c.proposerId) cpAddRel(id, 1); });
+    if (c.status === "todo") c.status = "wip";
+    var passed = Math.random() < 0.15;
+    if (passed) { p.reputazione = clamp(p.reputazione + 2, 0, 100); state.consensoGoverno = clamp((state.consensoGoverno || 50) - 1.5, 0, 100); }
+    cpLog("Mozione unitaria dell'opposizione", c.label, "Tutta la coalizione firma insieme una mozione su " + c.noun + ". " + (passed ? "Sorpresa in Aula: passa grazie a qualche assenza nella maggioranza, il governo è costretto a impegnarsi." : "La maggioranza la respinge, ma il fronte dell'opposizione si mostra compatto."));
+  }
+  // --- Settimana per settimana ---
+  function cpTick() {
+    var p = state.player; if (!p || state.career || state.era || state.regime) return;
+    if (cpTick.t === state.turn) return; cpTick.t = state.turn;
+    var pc = p.coalPact && !p.coalPact.closed ? p.coalPact : null;
+    // il patto si chiude con nuove elezioni o se l'alleanza finisce
+    if (pc) {
+      if (state.lastElectionTurn != null && pc.electionTurn !== state.lastElectionTurn && state.turn > state.lastElectionTurn) { cpClose(pc, "Nuove elezioni"); pc = null; }
+      else if (p.allianceId !== pc.allianceId) {
+        var coalNow = coalitionById(pc.allianceId);
+        if (coalNow) { p.reputazione = clamp(p.reputazione - 3, 0, 100); p.sondaggi = clamp(p.sondaggi - 0.4, 0, playerPollCap()); cpClose(pc, "Sei tu a rompere il fronte: gli elettori della coalizione non la prendono bene."); }
+        else cpClose(pc, "La coalizione non esiste più");
+        pc = null;
+      }
+    }
+    if (!pc && p.allianceId) {
+      var coal = coalitionById(p.allianceId);
+      if (coal) { var np = cpBuild(p, coal); if (np) { p.coalPact = np; pc = np; cpLog("Nasce il patto di coalizione", np.label, (np.fromProgram ? "Il programma comune votato prima delle elezioni diventa un impegno: " : "Gli alleati mettono nero su bianco un accordo: ") + np.chapters.length + " punti, ognuno con il partito che lo ha voluto. Trovi il patto nella pagina Alleanze."); } }
+    }
+    if (!pc) return;
+    var gov = cpGov(); if (gov) pc.govWeeks = (pc.govWeeks || 0) + 1;
+    var prog = cpProgress(pc);
+    // alleati: escono dal patto se escono dalla coalizione; i rapporti seguono i loro punti
+    cpAllies(pc).forEach(function (id) {
+      var coal = coalitionById(pc.allianceId);
+      if (!coal || liveCoalitionMemberIds(coal).indexOf(id) === -1) {
+        pc.chapters.forEach(function (c) { if (c.proposerId === id && c.status !== "done") c.status = "off"; });
+        delete pc.allies[id]; return;
+      }
+      var a = pc.allies[id], share = cpDoneShare(pc, id);
+      if (prog > 0.15 && share < prog * 0.6) cpAddRel(id, -0.35);
+      else if (share > prog) cpAddRel(id, 0.15);
+      if (a.swap && state.turn > a.swap.due) {
+        var sc = pc.chapters[a.swap.chapterIdx];
+        if (sc && sc.status !== "done") { cpAddRel(id, -12); cpLog("Scambio non rispettato", cpFullName(id), cpFullName(id) + " ti accusa di non aver mantenuto la parola: il loro punto su " + sc.noun + " è ancora fermo."); }
+        a.swap = null;
+      }
+      // in opposizione: chi rompe il fronte paga
+      if (!gov && cpRel(id) < 18 && Math.random() < 0.04) {
+        try { allyLeavesCoalition(pc.allianceId, id, cpFullName(id) + " rompe il fronte dell'opposizione e lascia la coalizione, accusando gli alleati di averne ignorato le proposte."); } catch (e) {}
+        if (state.parties[id] !== undefined) state.parties[id] = Math.max(0.2, state.parties[id] - 0.4);
+        p.sondaggi = clamp(p.sondaggi + 0.2, 0, playerPollCap());
+        cpLog("Chi rompe paga", cpFullName(id), "Gli elettori dell'opposizione puniscono chi ha rotto il fronte: " + cpFullName(id) + " perde terreno nei sondaggi.");
+      }
+    });
+    // un programma fermo finisce sui giornali
+    if (gov && prog > 0.3 && state.turn > (pc.staleNewsTurn || 0)) {
+      var valid = pc.chapters.filter(function (c) { return c.status !== "off"; }), done = valid.filter(function (c) { return c.status === "done"; }).length;
+      if (valid.length && done / valid.length < prog * 0.5 && Math.random() < 0.15) {
+        pc.staleNewsTurn = state.turn + 16;
+        state.consensoGoverno = clamp((state.consensoGoverno || 50) - rand(1, 2.5), 0, 100);
+        cpLog("«Il programma è fermo»", "Stampa", "I giornali mettono in fila le promesse del patto di coalizione: " + done + " su " + valid.length + " realizzate a questo punto della legislatura. Il governo perde consenso.");
+      }
+    }
+  }
+  var cpOrigTick = partyInterrTick;
+  partyInterrTick = function () { var r = cpOrigTick.apply(this, arguments); try { cpTick(); } catch (e) { if (window.console) console.error(e); } return r; };
+  // --- I momenti di scelta: linea rossa in scadenza e vertice di metà mandato ---
+  function cpDossier() {
+    var pc = cpPact(); if (!pc) return null;
+    var gov = cpGov();
+    var redId = cpAllies(pc).filter(function (id) {
+      var a = pc.allies[id]; if (a.warned || state.turn < a.redDue) return false;
+      var red = pc.chapters.filter(function (c) { return c.proposerId === id && c.red; })[0];
+      return red && red.status !== "done" && red.status !== "off";
+    })[0];
+    if (redId) {
+      var a = pc.allies[redId]; a.warned = true;
+      var red = pc.chapters.filter(function (c) { return c.proposerId === redId && c.red; })[0], ri = pc.chapters.indexOf(red);
+      return { id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Patto di coalizione — linea rossa", cat: "Strategia Elettorale",
+        title: cpFullName(redId) + " pone un ultimatum",
+        brief: "Era la loro linea rossa: " + red.noun + ". Il tempo concordato è scaduto e il punto è ancora fermo. " + cpFullName(redId) + " chiede un segnale adesso, o minaccia di lasciare la coalizione.",
+        choices: [
+          gov ? { label: "Porta subito il punto in Consiglio dei ministri", hint: "Voto vero in Aula, con la spinta di tutta la maggioranza", cpAct: "red_cdm", cpIdx: ri, effects: {}, result: "" }
+              : { label: "Firma con loro una mozione unitaria sul punto", hint: "Visibilità, e il punto torna al centro", cpAct: "red_moz", cpIdx: ri, effects: {}, result: "" },
+          { label: "Chiedi altri sei mesi e offri qualcosa in cambio", hint: gov ? "Un sottosegretariato: rapporti in su, consenso in giù" : "Spazio in prima fila nelle iniziative comuni", cpAct: "red_delay", cpId: redId, effects: {}, result: "" },
+          { label: "Non cedere ai ricatti", hint: "Se se ne vanno, se ne vanno", cpAct: "red_no", cpId: redId, effects: {}, result: "" }
+        ] };
+    }
+    if (!pc.midDone && cpProgress(pc) >= 0.5) {
+      pc.midDone = true;
+      var valid = pc.chapters.filter(function (c) { return c.status !== "off"; }), done = valid.filter(function (c) { return c.status === "done"; }).length;
+      var worst = cpAllies(pc).sort(function (x, y) { return cpRel(x) - cpRel(y); })[0];
+      return { id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Patto di coalizione — metà legislatura", cat: "Strategia Elettorale",
+        title: gov ? "Vertice di verifica della maggioranza" : "Vertice dell'opposizione",
+        brief: "A metà legislatura i leader della coalizione si siedono allo stesso tavolo: " + done + " punti realizzati su " + valid.length + "." + (worst ? " Il più scontento è " + cpFullName(worst) + " (rapporti " + Math.round(cpRel(worst)) + "/100)." : "") + " Cosa proponi?",
+        choices: [
+          { label: "Rilancio: una nuova agenda per i prossimi mesi", hint: "Tutti un po' più contenti, il governo riparte", cpAct: "mid_rilancio", effects: {}, result: "" },
+          { label: "Rinegozia: ogni alleato cambia un punto rimasto fermo", hint: "Rapporti migliori, ma sembra che riscrivi le promesse", cpAct: "mid_rinegozia", effects: {}, result: "" },
+          { label: gov ? "Rimpasto a favore dello scontento" : "Dai la guida delle iniziative allo scontento", hint: "Recuperi chi stava per andarsene", cpAct: "mid_rimpasto", cpId: worst, effects: {}, result: "" },
+          { label: "Tira dritto, il patto resta com'è", hint: "Nessun costo, ma chi è scontento lo resta", cpAct: "mid_dritto", effects: {}, result: "" }
+        ] };
+    }
+    return null;
+  }
+  var cpOrigAllyDossier = checkAllyDepartureDossier;
+  checkAllyDepartureDossier = function () { var d = cpOrigAllyDossier.apply(this, arguments); if (d) return d; try { return cpDossier(); } catch (e) { if (window.console) console.error(e); return null; } };
+  var cpOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    try {
+      var pc = cpPact(), p = state.player;
+      if (pc && choice && choice.cpAct) {
+        var act = choice.cpAct, t = "";
+        if (act === "red_cdm") { pc.cd.cdm = 0; var before = pc.chapters[choice.cpIdx].status; cpBringToCdm(choice.cpIdx); t = pc.chapters[choice.cpIdx].status === "done" ? "Il punto passa in Aula: l'ultimatum rientra, e i rapporti con l'alleato si rinsaldano." : "Il governo ci prova, ma l'Aula boccia il testo. L'alleato apprezza lo sforzo, per ora resta."; if (pc.chapters[choice.cpIdx].status !== "done") cpAddRel(pc.chapters[choice.cpIdx].proposerId, 4); }
+        else if (act === "red_moz") { pc.cd.mozione = 0; cpMotion(choice.cpIdx); t = "La mozione unitaria rimette il punto al centro: l'ultimatum rientra."; }
+        else if (act === "red_delay") { var a = pc.allies[choice.cpId]; if (a) { a.redDue = state.turn + 26; a.warned = false; } cpAddRel(choice.cpId, 6); if (cpGov()) state.consensoGoverno = clamp((state.consensoGoverno || 50) - 1.5, 0, 100); t = "Ottieni altri sei mesi: " + cpFullName(choice.cpId) + " accetta, in cambio di più spazio" + (cpGov() ? " al governo." : " nella coalizione."); }
+        else if (act === "red_no") {
+          if (cpRel(choice.cpId) < 45 || Math.random() < 0.5) {
+            try { allyLeavesCoalition(pc.allianceId, choice.cpId, cpFullName(choice.cpId) + " lascia la coalizione: la sua linea rossa è stata ignorata."); } catch (e) {}
+            t = cpFullName(choice.cpId) + " mantiene la minaccia e lascia la coalizione.";
+          } else { cpAddRel(choice.cpId, -10); p.reputazione = clamp(p.reputazione + 1, 0, 100); t = cpFullName(choice.cpId) + " alza la voce ma alla fine resta. I rapporti però sono ai minimi."; }
+        }
+        else if (act === "mid_rilancio") { cpAllies(pc).forEach(function (id) { cpAddRel(id, 5); }); if (cpGov()) state.consensoGoverno = clamp((state.consensoGoverno || 50) + 2, 0, 100); p.reputazione = clamp(p.reputazione + 1, 0, 100); t = "Il vertice si chiude con una nuova agenda: la coalizione riparte compatta."; }
+        else if (act === "mid_rinegozia") {
+          cpAllies(pc).forEach(function (id) {
+            var c = pc.chapters.filter(function (x) { return x.proposerId === id && x.status === "todo" && !x.red; })[0]; if (!c) return;
+            var pt = partyById(id), key = (FAMILY_SIGNATURE_THEMES[pt && pt.familyId] || [c.key])[Math.floor(Math.random() * 3) % ((FAMILY_SIGNATURE_THEMES[pt && pt.familyId] || [c.key]).length)];
+            c.key = key; c.label = PROGRAM_THEME_LABELS[key] || key; c.noun = String(familyNoun(pt ? pt.familyId : null, key)).toLowerCase(); cpAddRel(id, 6);
+          });
+          p.reputazione = clamp(p.reputazione - 2, 0, 100); t = "Ogni alleato sostituisce un punto rimasto fermo con uno nuovo. Gli alleati sono soddisfatti, ma la stampa scrive che il programma si riscrive a metà strada.";
+        }
+        else if (act === "mid_rimpasto") { if (choice.cpId) cpAddRel(choice.cpId, 15); if (cpGov()) state.consensoGoverno = clamp((state.consensoGoverno || 50) - 2, 0, 100); t = (choice.cpId ? cpFullName(choice.cpId) : "L'alleato più scontento") + " ottiene più peso: torna dentro la coalizione a pieno titolo."; }
+        else if (act === "mid_dritto") { cpAllies(pc).forEach(function (id) { if (cpRel(id) < 50) cpAddRel(id, -6); }); t = "Il patto resta com'è. Chi era scontento lo è un po' di più."; }
+        choice.result = t;
+      }
+      // coerenza: votare contro un punto del patto che hai firmato
+      if (pc && choice && choice.mozioneVote === "contro" && dossier && dossier.cpuLeggeMeta && dossier.cpuLeggeMeta.noun) {
+        var nn = String(dossier.cpuLeggeMeta.noun).toLowerCase();
+        var hit = pc.chapters.filter(function (c) { return c.status !== "off" && c.noun === nn; })[0];
+        if (hit) {
+          p.reputazione = clamp(p.reputazione - 3, 0, 100); p.sondaggi = clamp(p.sondaggi - 0.3, 0, playerPollCap());
+          if (hit.proposerId !== "player") cpAddRel(hit.proposerId, -8);
+          cpLog("Voti contro il tuo stesso programma", hit.label, "Il tuo gruppo vota contro una legge su " + hit.noun + ", un punto del patto di coalizione che hai firmato. Alleati e giornali lo fanno notare.");
+        }
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return cpOrigResolve.apply(this, arguments);
+  };
+  // --- La sezione nella pagina Alleanze ---
+  function cpPanelHtml() {
+    var p = state.player; if (!p || state.career || state.era) return "";
+    var pc = cpPact(), gov = cpGov();
+    var html = '<section aria-label="Patto di coalizione"><details class="log" open><summary>📜 Patto di coalizione<span>▾</span></summary>';
+    if (!pc) {
+      html += '<p class="ci-hint">Quando sei in una coalizione, il programma comune diventa un patto: al governo è l\'agenda da realizzare, all\'opposizione la base delle iniziative comuni. Ogni alleato guarda i propri punti: se li vede realizzati resta, se restano fermi si allontana.</p>';
+      (p.coalPactHistory || []).slice(0, 3).forEach(function (h) { html += '<p class="ci-hint">' + fxEsc(h.label) + ", settimane " + h.from + "–" + h.to + ": " + h.done + "/" + h.total + " punti realizzati (" + fxEsc(h.why) + ").</p>"; });
+      return html + "</details></section>";
+    }
+    var valid = pc.chapters.filter(function (c) { return c.status !== "off"; }), done = valid.filter(function (c) { return c.status === "done"; }).length, prog = cpProgress(pc);
+    html += '<p class="ci-hint">' + fxEsc(pc.label) + " · " + (gov ? "al governo: è l'agenda della maggioranza." : "all'opposizione: è la base delle mozioni unitarie.") + " Legislatura al " + Math.round(prog * 100) + "%.</p>" +
+      '<div class="cp-meter"><span style="width:' + (valid.length ? done / valid.length * 100 : 0).toFixed(0) + '%"></span><i style="left:' + (prog * 100).toFixed(0) + '%" title="A che punto della legislatura siamo"></i></div>' +
+      '<p class="ci-hint" style="margin-top:.3rem"><strong>' + done + "/" + valid.length + "</strong> punti realizzati. La tacca indica a che punto della legislatura siamo: se la barra resta indietro, gli alleati si spazientiscono.</p>";
+    html += '<p class="im-sub">Gli alleati</p><div class="cp-allies">' + cpAllies(pc).map(function (id) {
+      var a = pc.allies[id], rel = Math.round(cpRel(id)), mine = pc.chapters.filter(function (c) { return c.proposerId === id && c.status !== "off"; });
+      var d = mine.filter(function (c) { return c.status === "done"; }).length, red = pc.chapters.filter(function (c) { return c.proposerId === id && c.red; })[0];
+      var mood = rel >= 65 ? "😊 Leale" : rel >= 45 ? "😐 Attento" : rel >= 25 ? "😠 Scontento" : "🚪 Sul punto di uscire";
+      var col = rel >= 65 ? "var(--good)" : rel >= 45 ? "var(--accent)" : rel >= 25 ? "var(--warning)" : "var(--critical)";
+      var btns = "";
+      if (!a.swap) btns += '<button type="button" class="ghost-btn cp-b" data-cp-swap="' + id + '"' + (mine.some(function (c) { return c.status !== "done"; }) ? "" : " disabled") + ">🤝 Scambio di voti</button>";
+      if (gov && !a.ministry) btns += '<button type="button" class="ghost-btn cp-b" data-cp-min="' + id + '"' + (mine.some(function (c) { return !c.red && c.status !== "done"; }) ? "" : " disabled") + ">🏛️ Ministero in cambio di una rinuncia</button>";
+      return '<div class="cp-ally"><div class="cp-ah"><strong>' + fxEsc(cpFullName(id)) + '</strong><span style="color:' + col + '">' + mood + "</span></div>" +
+        '<div class="rc-meter"><span style="width:' + rel + "%;background:" + col + '"></span></div>' +
+        '<p class="ci-hint">Rapporti ' + rel + "/100 · punti realizzati " + d + "/" + mine.length +
+        (red ? " · 🔴 linea rossa: " + fxEsc(red.noun) + (red.status === "done" ? " (fatto)" : " (entro la settimana " + a.redDue + ")") : "") +
+        (a.swap ? " · 🤝 scambio in corso: il loro sì alla tua prossima legge, il loro punto entro la settimana " + a.swap.due : "") + "</p>" + (btns ? '<div class="cp-bs">' + btns + "</div>" : "") + "</div>";
+    }).join("") + "</div>";
+    var cdWait = Math.max(0, ((gov ? pc.cd.cdm : pc.cd.mozione) || 0) - state.turn);
+    html += '<p class="im-sub">I punti del patto</p><p class="ci-hint">' + (gov ? "Porta un punto in Consiglio dei ministri: diventa un disegno di legge del governo e va al voto in Aula, seggio per seggio." : "Presenta un punto come mozione unitaria di tutta la coalizione.") + (cdWait ? " Prossima iniziativa tra " + cdWait + " settimane." : "") + "</p><ul class=\"cp-list\">" +
+      pc.chapters.map(function (c, i) {
+        var can = c.status !== "done" && c.status !== "off" && !cdWait;
+        var btn = c.status === "done" || c.status === "off" ? "" : gov ? '<button type="button" class="ghost-btn cp-b" data-cp-cdm="' + i + '"' + (can ? "" : " disabled") + ">In Consiglio dei ministri</button>" : '<button type="button" class="ghost-btn cp-b" data-cp-moz="' + i + '"' + (can ? "" : " disabled") + ">Mozione unitaria</button>";
+        return '<li class="cp-' + c.status + '"><div><span class="cp-st">' + CP_STATUS[c.status] + "</span> <strong>" + fxEsc(c.label) + "</strong>" + (c.red ? " 🔴" : "") + '<br><span class="cp-noun">' + fxEsc(capitalizeFirst(c.noun)) + '</span> <span class="ci-hint">— voluto da ' + fxEsc(cpName(c.proposerId)) + "</span></div>" + btn + "</li>";
+      }).join("") + "</ul>";
+    html += '<p class="ci-hint">Votare contro una legge che realizza un punto firmato costa reputazione. Se il programma resta fermo finisce sui giornali, e a fine legislatura arriva il bilancio delle promesse. A metà legislatura c\'è il vertice di verifica.</p>';
+    return html + "</details></section>";
+  }
+  (function () {
+    var pd = PAGE_DEFS.filter(function (d) { return d.id === "coalizioni"; })[0]; if (!pd) return;
+    var orig = pd.render;
+    pd.render = function () { var h = orig.apply(this, arguments); try { return cpPanelHtml() + h; } catch (e) { if (window.console) console.error(e); return h; } };
+    var css = document.createElement("style");
+    css.textContent = ".cp-meter{position:relative;height:10px;border-radius:99px;background:color-mix(in srgb,var(--border) 70%,transparent);overflow:visible;margin-top:.4rem}.cp-meter span{display:block;height:100%;border-radius:99px;background:var(--accent-grad,var(--accent));transition:width .8s cubic-bezier(.2,.8,.2,1)}.cp-meter i{position:absolute;top:-4px;width:2px;height:18px;background:var(--text);opacity:.7;border-radius:2px}" +
+      ".cp-allies{display:grid;gap:.5rem}@media (min-width:760px){.cp-allies{grid-template-columns:1fr 1fr}}.cp-ally{border:1px solid var(--border);border-radius:12px;padding:.55rem .7rem}.cp-ah{display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;font-size:.9rem}" +
+      ".cp-bs{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.3rem}.cp-b{font-size:.78rem;padding:.3rem .6rem}" +
+      ".cp-list{list-style:none;padding:0;margin:.3rem 0;display:grid;gap:.4rem}.cp-list li{display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap;border:1px solid var(--border);border-radius:10px;padding:.5rem .65rem;font-size:.85rem}" +
+      ".cp-list li.cp-done{border-color:color-mix(in srgb,var(--good) 50%,transparent);background:color-mix(in srgb,var(--good) 8%,transparent)}.cp-list li.cp-off{opacity:.55}.cp-st{font-size:.75rem;color:var(--muted)}.cp-noun{font-size:.82rem}" +
+      "html.fx .cp-list li.cp-done .cp-st{display:inline-block;animation:fxPop .5s cubic-bezier(.2,1.3,.4,1) both}";
+    document.head.appendChild(css);
+  })();
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    if (!state || !state.player || state.career || !e.target || !e.target.closest) return;
+    var b = e.target.closest("[data-cp-cdm],[data-cp-moz],[data-cp-swap],[data-cp-min]"); if (!b || b.disabled) return;
+    if (b.hasAttribute("data-cp-cdm")) cpBringToCdm(+b.getAttribute("data-cp-cdm"));
+    else if (b.hasAttribute("data-cp-moz")) cpMotion(+b.getAttribute("data-cp-moz"));
+    else if (b.hasAttribute("data-cp-swap")) cpSwap(b.getAttribute("data-cp-swap"));
+    else cpMinistry(b.getAttribute("data-cp-min"));
+    save(); render();
+  });
+
+  // ---------- Nuove adesioni ai due poli: chi entra nel Centrodestra e nel Campo Largo ----------
+  // Richiesto da un giocatore: a inizio partita i due blocchi storici restavano quasi sempre fermi ai
+  // tre partiti di partenza, e l'adesione generica (triggerFixedCoalitionExpansion) guardava solo alle
+  // famiglie "allineate", lasciando fuori per sempre partiti che nella realtà sono interlocutori
+  // naturali di un polo (+Europa, Più Uno, Italia Viva col Campo Largo; Noi Moderati, il PLD, Italia
+  // Domani col Centrodestra). Ora ognuno di loro può aprire una trattativa vera con il proprio polo:
+  // raro a metà legislatura, più frequente nell'ultimo anno, molto più frequente in campagna elettorale.
+  // La trattativa dura qualche settimana e può anche saltare; se il giocatore fa parte di quel polo,
+  // l'ultima parola sull'ingresso è sua (accogli, accogli con condizioni, veto).
+  var CE_CANDIDATES = {
+    centrodestra: { noimoderati: 1.0, liberaldemocratico: 0.65, italiadomani: 0.5, sudchiamanord: 0.6 },
+    campolargo: { piuuno: 1.0, piueuropa: 0.9, italiaviva: 0.6, radicali: 0.55, azione: 0.25 }
+  };
+  var CE_BLOC_NAME = { centrodestra: "nel Centrodestra", campolargo: "nel Campo Largo" };
+  function ceTakenIds() {
+    var t = COALITIONS.centrodestra.members.concat(COALITIONS.campolargo.members);
+    (state.dynamicCoalitions || []).forEach(function (c) { t = t.concat(c.members || []); });
+    return t;
+  }
+  function ceWeeksToVote() { try { return weeksToNationalElection(); } catch (e) { return 999; } }
+  function ceWeeklyRate() {
+    var w = ceWeeksToVote();
+    var camp = false; try { camp = inNationalCampaignWindow(); } catch (e) {}
+    if (camp) return 0.06;
+    if (w >= 0 && w <= 52) return 0.014;
+    return 0.0015;
+  }
+  function ceCandidateList() {
+    var taken = ceTakenIds(), talks = state.ceTalks || {}, block = state.ceBlocked || {};
+    var alive = {}; activeParties().forEach(function (pt) { alive[pt.id] = pt; });
+    var out = [];
+    Object.keys(CE_CANDIDATES).forEach(function (bloc) {
+      if (!COALITIONS[bloc].members.length) return; // polo sciolto: non si riforma con un'adesione
+      Object.keys(CE_CANDIDATES[bloc]).forEach(function (id) {
+        if (!alive[id] || taken.indexOf(id) !== -1 || talks[id]) return;
+        if (block[id] && state.turn < block[id]) return;
+        if ((state.parties || {})[id] === undefined) return;
+        out.push({ id: id, bloc: bloc, w: CE_CANDIDATES[bloc][id] });
+      });
+    });
+    return out;
+  }
+  function ceNews(text) {
+    if (!state.worldNews) state.worldNews = [];
+    state.worldNews.unshift({ cat: "Strategia Elettorale", text: text });
+    if (state.worldNews.length > 6) state.worldNews.length = 6;
+  }
+  function ceLog(title, label, text) { state.log.unshift({ week: state.turn, title: title, choiceLabel: label, result: text, headlines: [], type: "cronaca", cat: "Strategia Elettorale" }); }
+  function ceName(id) { var pt = partyById(id); return pt ? pt.name : String(id); }
+  function ceJoin(id, bloc, how) {
+    if (COALITIONS[bloc].members.indexOf(id) === -1) COALITIONS[bloc].members.push(id);
+    var t = ceName(id) + " entra ufficialmente " + CE_BLOC_NAME[bloc] + (how ? " " + how : "") + ": correrà con la coalizione alle prossime politiche.";
+    ceLog("Un partito entra in coalizione", ceName(id), t); ceNews(t);
+    if (!state.ceHistory) state.ceHistory = [];
+    state.ceHistory.unshift({ week: state.turn, id: id, bloc: bloc, ok: true });
+    // se il giocatore è in quel polo, il nuovo alleato entra anche nel patto di coalizione
+    var p = state.player;
+    try { var pc = cpPact(); if (pc && p && p.allianceId === bloc && pc.allies && !pc.allies[id]) { pc.allies[id] = { redDue: 1e9, swap: null, ministry: false, warned: false, joined: state.turn }; var npt = partyById(id); if (npt) cpOwnChapter(npt, pc.chapters); } } catch (e) {}
+  }
+  function ceFail(id, bloc, why) {
+    var t = "Salta la trattativa tra " + ceName(id) + " e " + COALITIONS[bloc].label + ": " + why;
+    ceLog("Trattativa saltata", ceName(id), t); ceNews(t);
+    if (!state.ceBlocked) state.ceBlocked = {};
+    state.ceBlocked[id] = state.turn + 20;
+    if (!state.ceHistory) state.ceHistory = [];
+    state.ceHistory.unshift({ week: state.turn, id: id, bloc: bloc, ok: false });
+  }
+  var CE_FAIL_WHY = [
+    "troppa distanza sui collegi uninominali e sui posti in lista.",
+    "il nodo della premiership non si scioglie.",
+    "i veti incrociati di un alleato chiudono la porta.",
+    "il partito preferisce correre da solo e contarsi.",
+    "lo scontro sul programma, soprattutto su fisco ed Europa, resta aperto."
+  ];
+  function ceTick() {
+    if (isPR() || !state.player) return;
+    if (!state.ceTalks) state.ceTalks = {};
+    var p = state.player;
+    // 1. trattative aperte che arrivano a conclusione
+    Object.keys(state.ceTalks).forEach(function (id) {
+      var tk = state.ceTalks[id];
+      var stillAlive = activeParties().some(function (pt) { return pt.id === id; });
+      if (!stillAlive || ceTakenIds().indexOf(id) !== -1 || !COALITIONS[tk.bloc].members.length) { delete state.ceTalks[id]; return; }
+      if (state.turn < tk.due || tk.askPlayer) return;
+      // il giocatore fa parte di quel polo: decide lui (vedi ceDossier)
+      if (p.allianceId === tk.bloc) { tk.askPlayer = true; return; }
+      delete state.ceTalks[id];
+      var camp = false; try { camp = inNationalCampaignWindow(); } catch (e) {}
+      if (Math.random() < (camp ? 0.8 : 0.7)) ceJoin(id, tk.bloc, camp ? "a poche settimane dal voto" : "");
+      else ceFail(id, tk.bloc, CE_FAIL_WHY[Math.floor(Math.random() * CE_FAIL_WHY.length)]);
+    });
+    // 2. al massimo una nuova trattativa a settimana
+    var rate = ceWeeklyRate();
+    var cands = ceCandidateList();
+    for (var i = 0; i < cands.length; i++) {
+      var c = cands[(i + state.turn) % cands.length];
+      if (Math.random() < rate * c.w) {
+        var weeks = 2 + Math.floor(Math.random() * 4);
+        var w2v = ceWeeksToVote();
+        if (w2v >= 0 && w2v < weeks + 1) weeks = Math.max(1, w2v - 1);
+        state.ceTalks[c.id] = { bloc: c.bloc, start: state.turn, due: state.turn + weeks };
+        var t = ceName(c.id) + " apre una trattativa per entrare " + CE_BLOC_NAME[c.bloc] + ": incontri sul programma e sulla divisione dei collegi.";
+        ceLog("Trattativa per entrare in coalizione", ceName(c.id), t); ceNews(t);
+        break;
+      }
+    }
+  }
+  var ceOrigTick = partyInterrTick;
+  partyInterrTick = function () { var r = ceOrigTick.apply(this, arguments); try { ceTick(); } catch (e) { if (window.console) console.error(e); } return r; };
+
+  function ceDossier() {
+    var p = state.player; if (!p || !state.ceTalks) return null;
+    var id = Object.keys(state.ceTalks).filter(function (k) { var tk = state.ceTalks[k]; return tk.askPlayer && tk.bloc === p.allianceId; })[0];
+    if (!id) return null;
+    var tk = state.ceTalks[id], nm = ceName(id), pt = partyById(id), poll = (state.parties || {})[id] || 0;
+    var rel = state.partyRelations && state.partyRelations[id] !== undefined ? Math.round(state.partyRelations[id]) : 50;
+    return {
+      id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Alleanze", cat: "Strategia Elettorale",
+      title: nm + " chiede di entrare " + CE_BLOC_NAME[tk.bloc],
+      brief: nm + (pt && pt.leader ? " (" + pt.leader + ")" : "") + " ha chiuso le trattative con gli altri alleati e ora aspetta la tua risposta. Vale circa il " + (Math.round(poll * 10) / 10).toString().replace(".", ",") + "% e i vostri rapporti sono a " + rel + "/100. Un alleato in più porta voti, ma chiede collegi e spazio nel programma.",
+      ceId: id,
+      choices: [
+        { label: "Accogli " + nm + " nella coalizione", hint: "Più voti per il polo, rapporti in crescita", ceAct: "si", ceId: id, effects: {}, result: "" },
+        { label: "Accogli, ma con pochi collegi", hint: "Entra lo stesso, ma resta un po' di freddezza", ceAct: "condizioni", ceId: id, effects: {}, result: "" },
+        { label: "Metti il veto", hint: "Resta fuori; i rapporti crollano", ceAct: "veto", ceId: id, effects: {}, result: "" }
+      ]
+    };
+  }
+  var ceOrigAllyDossier = checkAllyDepartureDossier;
+  checkAllyDepartureDossier = function () { var d = ceOrigAllyDossier.apply(this, arguments); if (d) return d; try { return ceDossier(); } catch (e) { if (window.console) console.error(e); return null; } };
+  var ceOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    try {
+      if (choice && choice.ceAct && state.ceTalks && state.ceTalks[choice.ceId]) {
+        var id = choice.ceId, tk = state.ceTalks[id], nm = ceName(id);
+        delete state.ceTalks[id];
+        if (!state.partyRelations) state.partyRelations = {};
+        var rel = state.partyRelations[id] !== undefined ? state.partyRelations[id] : 50;
+        if (choice.ceAct === "si") { state.partyRelations[id] = clamp(rel + 10, 0, 100); ceJoin(id, tk.bloc, "con il tuo via libera"); choice.result = nm + " entra nella coalizione con il tuo via libera. Un alleato in più, e ti deve un favore."; }
+        else if (choice.ceAct === "condizioni") { state.partyRelations[id] = clamp(rel - 4, 0, 100); state.player.reputazione = clamp(state.player.reputazione + 1, 0, 100); ceJoin(id, tk.bloc, "con pochi collegi"); choice.result = nm + " entra, ma con meno collegi di quanti ne chiedeva. Tieni il punto, a costo di un po' di freddezza."; }
+        else { state.partyRelations[id] = clamp(rel - 18, 0, 100); if (!state.ceBlocked) state.ceBlocked = {}; state.ceBlocked[id] = state.turn + 40; var t = "Veto su " + nm + ": il partito resta fuori " + (tk.bloc === "centrodestra" ? "dal Centrodestra" : "dal Campo Largo") + " e correrà da solo."; ceLog("Veto su un nuovo alleato", nm, t); ceNews(t); choice.result = t + " I rapporti con " + nm + " sono ai minimi."; }
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return ceOrigResolve.apply(this, arguments);
+  };
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
