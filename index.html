@@ -51120,6 +51120,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "14 dicembre 2026", m: "partito", t: "L'edicola: i giornali si sfogliano, e scrivono notizie vere", x: "Nella pagina Stampa c'è l'edicola con tutte le 12 testate. Tocca un giornale per sfogliarlo: prima pagina, sezioni (Politica, Economia, Esteri, Società, Giustizia, Cronaca) e l'editoriale firmato, pagina dopo pagina; puoi riaprire anche i numeri delle settimane precedenti. Gli articoli ora usano i fatti veri della settimana con le cifre: chi sale e chi scende nei sondaggi in un mese, lo spread, la fiducia nel governo, le leggi e le mozioni, la cronaca, le elezioni all'estero, i dati della Scheda Paese, il conto alla rovescia per il voto. Ogni giornale sceglie le sue notizie (Il Sole 24 Ore apre sui mercati, il Fatto sulle inchieste, Avvenire sul sociale…) e le racconta dal suo punto di vista: lo stesso fatto può essere un trionfo per uno e un pasticcio per un altro." },
     { d: "14 dicembre 2026", m: "tutte", t: "Sondaggi a grafico, emiciclo interattivo e Scheda Paese a indicatori", x: "I sondaggi nazionali ora sono un grafico a linee con lo storico settimana per settimana (3 mesi, 1 anno o tutto): scorri il dito sul grafico per vedere i valori di ogni settimana, tocca un partito nell'elenco per evidenziarne la linea; le elezioni politiche sono segnate sul grafico. L'emiciclo si può toccare: evidenzi un partito e vedi seggi, quota dell'aula e se sta in maggioranza o all'opposizione; un arco verde segna la maggioranza, una linea la soglia della maggioranza assoluta, e una barra sotto mette a confronto governo e opposizione. La Scheda Paese ha un Indice del Paese in testa e ogni indicatore è un anello colorato (dal rosso al verde) con la tendenza degli ultimi 3 mesi e un mini-grafico." },
     { d: "14 dicembre 2026", m: "tutte", t: "Leader stranieri con nomi del loro paese", x: "I capi di governo e i delegati stranieri ora hanno nomi e cognomi tipici del loro paese (niente più un presidente messicano dal nome tedesco): ogni nazione ha i suoi, con il cognome prima del nome in Cina e in Corea del Sud, e la forma femminile dei cognomi dove la lingua la prevede (russo, polacco, ceco, slovacco, greco). Nelle partite già in corso i nomi che non c'entravano con il paese vengono sostituiti automaticamente. Sono combinazioni casuali di nomi comuni, non persone reali." },
     { d: "14 dicembre 2026", m: "partito", t: "Elezioni nel mondo: le nazioni cambiano orientamento politico", x: "Suggerito da un giocatore: l'orientamento delle nazioni nella pagina Estero non è più fisso. Ogni democrazia va al voto alla sua scadenza (le prime con date vicine a quelle reali: Francia ad aprile 2027, Spagna nell'estate 2027, Stati Uniti a novembre 2028, Germania nel 2029) e può cambiare governo: nuova area politica, nuovo leader, e i rapporti con l'Italia si spostano verso quanto il nuovo governo è vicino al tuo. Chi governa da tanti anni rischia di più. Cina, Russia, Arabia Saudita, Emirati ed Egitto non hanno elezioni libere e non cambiano così. Nella pagina Estero trovi la sezione «Elezioni nel mondo» con le prossime scadenze e gli ultimi risultati." },
@@ -65857,6 +65858,404 @@
       ".gx-bar span{display:block;width:100%;border-radius:3px}",
       "html.fx #app.fx-enter .gx-bar span{animation:gxBar .8s ease-out both;transform-origin:bottom}",
       "@keyframes gxBar{from{transform:scaleY(0)}}"
+    ].join("\n");
+    document.head.appendChild(css);
+  })();
+
+  // ---------- L'Edicola: i giornali si sfogliano, e la CPU scrive notizie vere ----------
+  // Richiesto dall'autore: «fai le pagine dei giornali migliori, dove puoi sfogliare i singoli giornali, e
+  // rendi la CPU più intelligente nello scrivere notizie». Prima c'erano tre titoli generici a settimana
+  // («la scelta su ... che parla al Paese»), sempre sullo stesso fatto. Ora:
+  //  - la redazione raccoglie i FATTI veri della settimana: il diario (leggi, mozioni, dossier, cronaca,
+  //    esteri), i sondaggi con le variazioni a un mese, lo spread, il consenso del governo, la Scheda Paese,
+  //    le elezioni nel mondo, le adesioni alle coalizioni, il conto alla rovescia per il voto;
+  //  - ogni testata ha i suoi interessi (Il Sole 24 Ore apre sull'economia, Avvenire sul sociale, il Fatto
+  //    su giustizia e scandali, La Verità e Libero su sicurezza e immigrazione...) e sceglie l'apertura e le
+  //    pagine di conseguenza;
+  //  - il taglio dipende dalla distanza politica tra la testata e il partito di cui si parla (per il tuo
+  //    partito, il rapporto reale con quella testata): lo stesso fatto diventa un trionfo, un pasticcio o
+  //    una notizia asciutta, con le cifre vere;
+  //  - ogni giornale ha una prima pagina, pagine di sezione e un editoriale firmato, da sfogliare; si
+  //    possono riaprire anche i numeri delle settimane precedenti.
+  // Tutto è generato in modo deterministico per (settimana, testata): riaprendo lo stesso numero si legge
+  // lo stesso giornale.
+
+  function edHash(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+  function edRng(seed) { var a = edHash(String(seed)); return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function edPick(r, arr) { return arr[Math.floor(r() * arr.length)]; }
+  function edNum(v) { return fmt1(v).replace(".", ","); }
+
+  // interessi editoriali: peso per sezione e parole chiave che la testata insegue
+  var ED_PROFILE = {
+    corriere: { sez: { politica: 1.3, economia: 1.1, esteri: 1.1, cronaca: 1, societa: 1 }, kw: [], price: "1,90", anno: "CLI" },
+    repubblica: { sez: { politica: 1.4, societa: 1.3, esteri: 1, economia: 0.9, cronaca: 0.9 }, kw: ["diritti", "clima", "scuola", "sanità"], price: "1,90", anno: "LI" },
+    stampa: { sez: { esteri: 1.3, economia: 1.2, politica: 1.1, societa: 1, cronaca: 0.9 }, kw: ["industria", "auto", "europa"], price: "1,90", anno: "CLX" },
+    sole24ore: { sez: { economia: 2.4, politica: 0.9, esteri: 1, societa: 0.6, cronaca: 0.4 }, kw: ["spread", "pil", "imprese", "fisco", "bilancio", "tasse", "borsa"], price: "2,50", anno: "CLXII" },
+    fattoquotidiano: { sez: { giustizia: 2.2, politica: 1.3, cronaca: 1.1, economia: 0.8, esteri: 0.7 }, kw: ["corruzione", "inchiesta", "scandalo", "procura", "indagat", "conflitto d'interessi"], price: "2,00", anno: "XVIII" },
+    manifesto: { sez: { societa: 1.6, esteri: 1.4, politica: 1.1, economia: 0.9, cronaca: 0.8 }, kw: ["lavoro", "sciopero", "salari", "pace", "migranti", "precari"], price: "1,80", anno: "LVI" },
+    giornale: { sez: { politica: 1.4, economia: 1.1, cronaca: 1.1, esteri: 0.9, societa: 0.8 }, kw: ["tasse", "sicurezza", "magistrat"], price: "1,80", anno: "LIII" },
+    libero: { sez: { cronaca: 1.4, politica: 1.3, societa: 0.8, economia: 0.9, esteri: 0.8 }, kw: ["immigra", "sicurezza", "sbarchi", "tasse", "furti"], price: "1,80", anno: "LXI" },
+    verita: { sez: { politica: 1.3, cronaca: 1.3, giustizia: 1.1, esteri: 0.9, economia: 0.9 }, kw: ["immigra", "sicurezza", "europa", "burocrazia", "vaccin"], price: "1,80", anno: "X" },
+    avvenire: { sez: { societa: 2, esteri: 1.3, politica: 1, economia: 0.8, cronaca: 0.8 }, kw: ["famiglia", "natalità", "povertà", "migranti", "pace", "anziani", "welfare"], price: "1,70", anno: "LIX" },
+    foglio: { sez: { politica: 1.6, esteri: 1.3, economia: 1.1, societa: 0.8, cronaca: 0.5 }, kw: ["riforme", "europa", "nato", "garantismo"], price: "2,50", anno: "XXXII" },
+    messaggero: { sez: { cronaca: 1.5, politica: 1.2, economia: 1, esteri: 0.9, societa: 1 }, kw: ["roma", "lazio", "trasporti", "casa"], price: "1,70", anno: "CXLVIII" }
+  };
+  var ED_SECTIONS = [["politica", "Politica"], ["economia", "Economia"], ["esteri", "Esteri"], ["societa", "Società"], ["giustizia", "Giustizia"], ["cronaca", "Cronaca"]];
+  var ED_SEC_LABEL = {}; ED_SECTIONS.forEach(function (s) { ED_SEC_LABEL[s[0]] = s[1]; });
+
+  function edSection(cat, text) {
+    var c = String(cat || "").toLowerCase(), t = String(text || "").toLowerCase();
+    if (/esteri|geopolit|politica estera|nato|europa|guerra/.test(c) || /\b(ue|nato|guerra|ambasciat|vertice internazionale)\b/.test(t)) return "esteri";
+    if (/giustizia|servizi segreti|colpo/.test(c) || /inchiesta|procura|indagat|tribunale|corruzione|arrest/.test(t)) return "giustizia";
+    if (/economia|lavoro|energia|digitale|agricoltura|trasporti|bilancio|fisco|tasse/.test(c) || /spread|pil|tasse|bilancio|imprese|salari|pension/.test(t)) return "economia";
+    if (/welfare|scuola|sanita|sanità|famiglia|casa|cultura|ambiente|università|popolazione|immigrazione/.test(c)) return "societa";
+    if (/cronaca|ordine pubblico|disastro|shock|estate/.test(c)) return "cronaca";
+    return "politica";
+  }
+  // un testo è "giornalistico" solo se non parla al giocatore in seconda persona
+  var ED_YOU = /\b(tu|ti|te|tuo|tua|tuoi|tue|hai|sei|puoi|devi|scegli|decidi|vuoi|ottieni|perdi|guadagni|il tuo|la tua)\b/i;
+  function edSentences(t, n) {
+    var parts = String(t || "").replace(/\s+/g, " ").split(/(?<=[.!?])\s+/).filter(function (x) { return x && !ED_YOU.test(x); });
+    return parts.slice(0, n || 2).join(" ");
+  }
+  function edWordIn(t, w) {
+    if (!w || w.length < 2) return false;
+    var re = new RegExp("(^|[^A-Za-zÀ-ÿ0-9])" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^A-Za-zÀ-ÿ0-9]|$)");
+    return re.test(t);
+  }
+  function edPartiesIn(text) {
+    var t = String(text || ""), out = [];
+    var p = state.player;
+    if (p && (t.indexOf(p.name) !== -1 || edWordIn(t, p.short))) out.push("player");
+    activeParties().forEach(function (pt) { if (t.indexOf(pt.name) !== -1 || edWordIn(t, pt.short)) out.push(pt.id); });
+    return out;
+  }
+  function edPartyName(id) { if (id === "player") return state.player.name; var pt = partyById(id); return pt ? pt.name : id; }
+  function edPartyShort(id) { if (id === "player") return state.player.short || state.player.name; var pt = partyById(id); return pt ? (pt.short || pt.name) : id; }
+  function edLeader(id) { if (id === "player") return playerLeaderName(); var pt = partyById(id); return (state.partyLeaderOverrides && state.partyLeaderOverrides[id]) || (pt && pt.leader) || edPartyName(id); }
+  // come una testata guarda un partito: per il tuo, il rapporto reale con quella testata
+  function edStance(o, id) {
+    if (!id) return "neutro";
+    try {
+      if (id === "player") return outletRelationTier(o, state.player);
+      var pt = partyById(id); return pt && pt.familyId ? outletRelationToPlayer(o.lean, pt.familyId) : "neutro";
+    } catch (e) { return "neutro"; }
+  }
+  function edGovFamily() { try { return currentGoverningFamilyId(); } catch (e) { return null; } }
+
+  // ---- la redazione: i fatti veri della settimana ----
+  function edFacts(week) {
+    var p = state.player, F = [];
+    var add = function (f) { f.id = f.id || (f.kind + "|" + (f.title || "") + "|" + (f.week || week)); F.push(f); };
+    // 1. dal diario: leggi, mozioni, dossier, cronaca, esteri
+    (state.log || []).filter(function (x) { return x && x.title && x.week <= week && x.week >= week - 1; }).slice(0, 40).forEach(function (x) {
+      var txt = (x.title || "") + " " + (x.result || "");
+      var imp = { istituzioni: 3, legge: 3.2, referendum: 3.4, shock: 3.5, geopolitica: 2.6, mozione: 2.2, dossier: 2, cronaca: 1.6, partito: 1.4, locale: 1 }[x.type] || 1.2;
+      if (/Cambio di governo all'estero|Elezioni all'estero/.test(x.title)) return; // raccontati sotto, con i dati
+      // protagonista: chi compare nel titolo o nell'etichetta (chi propone, chi vota), non chi è solo citato
+      // nel testo; la cronaca (sbarchi, disastri, ordine pubblico) non ha un "colpevole" politico
+      var actor = /^(cronaca|shock|locale)$/.test(x.type) ? [] : edPartiesIn((x.title || "") + " " + (x.choiceLabel || ""));
+      add({ kind: "log", week: x.week, title: x.title, label: x.choiceLabel, body: edSentences(x.result, 3), sez: edSection(x.cat, txt), imp: imp + (x.week === week ? 0.4 : 0), parties: actor, cited: edPartiesIn(txt), mine: x.type === "dossier" || x.type === "mozione", cat: x.cat, type: x.type });
+    });
+    // 2. sondaggi: chi sale e chi scende in un mese
+    var h = state.pollHist || [];
+    var now = null, ago = null;
+    for (var i = h.length - 1; i >= 0; i--) { if (!now && h[i].t <= week) now = h[i]; if (now && h[i].t <= week - 4) { ago = h[i]; break; } }
+    if (now) {
+      var ids = Object.keys(now.v).filter(function (id) { return id === "player" || activeParties().some(function (pt) { return pt.id === id; }); });
+      var first = ids.slice().sort(function (a, b) { return now.v[b] - now.v[a]; })[0];
+      var deltas = ago ? ids.filter(function (id) { return typeof ago.v[id] === "number"; }).map(function (id) { return { id: id, d: now.v[id] - ago.v[id], v: now.v[id] }; }).sort(function (a, b) { return b.d - a.d; }) : [];
+      var up = deltas[0], down = deltas[deltas.length - 1];
+      add({ kind: "polls", week: week, sez: "politica", imp: 1.5 + (up ? Math.min(1.5, Math.abs(up.d) * 0.7) : 0), parties: [first].concat(up ? [up.id] : []), first: first, firstV: now.v[first], up: up, down: down, mine: now.v.player, mineD: ago && typeof ago.v.player === "number" ? now.v.player - ago.v.player : null });
+    }
+    // 3. economia: spread e rating
+    var sh = state.spreadHistory || [];
+    if (sh.length >= 2) {
+      var s0 = sh[Math.max(0, sh.length - 5)], s1 = sh[sh.length - 1];
+      add({ kind: "spread", week: week, sez: "economia", imp: 1.2 + Math.min(2.5, Math.abs(s1 - s0) / 12), v: s1, d: s1 - s0 });
+    }
+    // 4. governo: consenso
+    if (state.govEntity && typeof state.consensoGoverno === "number") add({ kind: "gov", week: week, sez: "politica", imp: 1.4 + (state.consensoGoverno < 35 || state.consensoGoverno > 60 ? 1 : 0), v: state.consensoGoverno, label: govEntityLabel(), parties: (state.govEntity.memberIds || []).slice(0, 2) });
+    // 5. Scheda Paese: l'indicatore che si è mosso di più in tre mesi (la "nota ISTAT")
+    try {
+      var best = null;
+      COUNTRY_PROFILE_METRICS.forEach(function (m) {
+        var hist = (state.countryProfileHistory || {})[m.key] || []; if (hist.length < 4) return;
+        var d = state.countryProfile[m.key] - hist[Math.max(0, hist.length - 12)];
+        if (!best || Math.abs(d) > Math.abs(best.d)) best = { m: m, d: d, v: state.countryProfile[m.key] };
+      });
+      if (best && Math.abs(best.d) >= 0.15) add({ kind: "metric", week: week, sez: edSection(best.m.key, best.m.label), imp: 1.3 + Math.abs(best.d), m: best.m, d: best.d, v: best.v });
+    } catch (e) {}
+    // 6. mondo: notizie e voti all'estero
+    (state.neHistory || []).filter(function (e) { return e.week <= week && e.week >= week - 1; }).forEach(function (e) {
+      var n = nationById(e.id); if (!n) return;
+      add({ kind: "abroad", week: e.week, sez: "esteri", imp: e.changed ? 2.6 : 1.3, n: n, e: e });
+    });
+    (state.worldNews || []).slice(0, 4).forEach(function (w, k) {
+      if (/^(Svolta in|Tra due settimane)/.test(w.text)) return;
+      add({ kind: "world", week: week, sez: edSection(w.cat, w.text), imp: 1.5 - k * 0.2, text: w.text, cat: w.cat, parties: edPartiesIn(w.text) });
+    });
+    // 7. il voto che si avvicina
+    try { var w2v = weeksToNationalElection(); if (w2v > 0 && w2v <= 16) add({ kind: "countdown", week: week, sez: "politica", imp: 2.2 + (16 - w2v) / 8, w: w2v }); } catch (e) {}
+    return F;
+  }
+
+  // ---- la scrittura: titolo, occhiello, sommario e testo, con il taglio della testata ----
+  function edTitleCore(t) { return String(t || "").replace(/^(Il partito|Il tuo partito)\s+/i, "").replace(/[«»"]/g, "").replace(/\.$/, ""); }
+  function edLc(t) { t = String(t || ""); return /^[A-ZÀ-Ý][a-zà-ÿ]/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t; }
+  function edWrite(o, f, r) {
+    var p = state.player, sub = (f.parties || [])[0], st = edStance(o, sub), S = sub ? edPartyShort(sub) : "", L = sub ? edLeader(sub) : "";
+    var a = { kicker: ED_SEC_LABEL[f.sez] || "Politica", title: "", sub: "", body: "", sez: f.sez, tone: st };
+    if (f.kind === "polls") {
+      var up = f.up, dn = f.down, Fst = edPartyShort(f.first);
+      if (up && up.d >= 0.6) {
+        var stU = edStance(o, up.id), U = edPartyShort(up.id);
+        a.title = stU === "amico" ? edPick(r, [U + " vola: " + edNum(up.v) + "% e +" + edNum(up.d) + " in un mese", "L'onda di " + U + ": " + edNum(up.v) + "%, la rimonta è servita", U + " sale ancora (+" + edNum(up.d) + "): gli elettori premiano la linea"])
+          : stU === "avversario" ? edPick(r, [U + " cresce (+" + edNum(up.d) + "), ma è un consenso fragile", "Sondaggi, il fenomeno " + U + " preoccupa: " + edNum(up.v) + "%", "La bolla " + U + ": +" + edNum(up.d) + " in un mese. Durerà?"])
+          : edPick(r, ["Sondaggi, " + U + " guadagna " + edNum(up.d) + " punti in un mese", "Il mese di " + U + ": al " + edNum(up.v) + "%, " + Fst + " resta primo", "Sondaggi, si muove " + U + ": +" + edNum(up.d)]);
+        a.sub = Fst + " primo partito al " + edNum(f.firstV) + "%" + (dn && dn.d <= -0.5 ? "; in calo " + edPartyShort(dn.id) + " (" + edNum(dn.d) + ")" : "") + ".";
+        a.parties = [up.id];
+      } else {
+        a.title = edPick(r, ["Sondaggi, " + Fst + " in testa al " + edNum(f.firstV) + "%: quadro stabile", "Il Paese non cambia idea: " + Fst + " sempre primo", "Sondaggi fermi, " + Fst + " al " + edNum(f.firstV) + "%"]);
+        a.sub = "Nessun partito si muove di più di mezzo punto in un mese.";
+      }
+      a.body = "L'ultima rilevazione settimanale conferma " + Fst + " come prima forza del Paese con il " + edNum(f.firstV) + "%." +
+        (up && up.d > 0.3 ? " Il dato più interessante è la crescita di " + edPartyShort(up.id) + ", che in quattro settimane guadagna " + edNum(up.d) + " punti e sale al " + edNum(up.v) + "%." : "") +
+        (dn && dn.d < -0.3 ? " Perde terreno invece " + edPartyShort(dn.id) + ", " + edNum(dn.d) + " punti, oggi al " + edNum(dn.v) + "%." : "") +
+        (f.mine != null && p ? " " + (p.short || p.name) + " è al " + edNum(f.mine) + "%" + (f.mineD != null && Math.abs(f.mineD) >= 0.2 ? " (" + (f.mineD > 0 ? "+" : "") + edNum(f.mineD) + " in un mese)." : ", stabile.") : "") +
+        " Gli indecisi restano il " + edNum(state.indecisi || 0) + "%.";
+      a.kicker = "Sondaggi";
+      return a;
+    }
+    if (f.kind === "spread") {
+      var up2 = f.d > 0, big = Math.abs(f.d) >= 15, gf = edGovFamily(), stG = gf ? outletRelationToPlayer(o.lean, gf) : "neutro";
+      a.kicker = "Mercati";
+      a.title = big ? (up2 ? edPick(r, ["Spread a " + Math.round(f.v) + ": i mercati tornano a guardare Roma", "Btp sotto pressione, lo spread sale di " + Math.round(f.d) + " punti", "Allarme spread: " + Math.round(f.v) + " punti base"]) : edPick(r, ["Lo spread scende a " + Math.round(f.v) + " punti", "Btp, torna la fiducia: spread giù di " + Math.round(-f.d), "Mercati più tranquilli, spread a " + Math.round(f.v)]))
+        : edPick(r, ["Spread stabile a " + Math.round(f.v) + " punti", "Btp, settimana tranquilla: spread a " + Math.round(f.v)]);
+      a.sub = up2 && big ? (stG === "avversario" ? "Gli operatori puntano il dito sulle scelte del governo." : stG === "amico" ? "Pesa il clima internazionale, non i conti italiani." : "Gli analisti divisi sulle cause.") : "Il differenziale tra Btp e Bund in un mese: " + (f.d >= 0 ? "+" : "") + Math.round(f.d) + " punti.";
+      a.body = "Il differenziale di rendimento tra i titoli di Stato italiani e quelli tedeschi chiude la settimana a " + Math.round(f.v) + " punti base, " + (Math.abs(f.d) < 3 ? "praticamente invariato" : (f.d > 0 ? "in rialzo di " : "in calo di ") + Math.abs(Math.round(f.d)) + " punti") + " rispetto a un mese fa." +
+        (typeof state.ratingIdx === "number" ? " Il rating sovrano resta " + RATINGS[state.ratingIdx] + " con prospettiva " + String(state.ratingOutlook || "stabile").toLowerCase().replace(/o$/, "a") + "." : "") +
+        (big && up2 ? " Sui mercati si guarda con attenzione alla prossima manovra." : "");
+      a.sez = "economia"; return a;
+    }
+    if (f.kind === "gov") {
+      var gf2 = edGovFamily(), stG2 = gf2 ? outletRelationToPlayer(o.lean, gf2) : "neutro", v = Math.round(f.v);
+      a.kicker = "Il governo";
+      a.title = v < 35 ? (stG2 === "amico" ? edPick(r, [f.label + ", momento difficile ma la maggioranza tiene", "Il governo stringe i denti: fiducia al " + v + "%"]) : edPick(r, ["Il governo affonda: fiducia al " + v + "%", f.label + ", la crisi di consenso è nei numeri: " + v + "%", "Palazzo Chigi in affanno, solo il " + v + "% si fida"]))
+        : v > 58 ? (stG2 === "avversario" ? edPick(r, ["Il governo gode, ma i problemi restano", "Consenso al " + v + "%: luna di miele o propaganda?"]) : edPick(r, ["Il governo vola: fiducia al " + v + "%", f.label + ", il consenso tocca il " + v + "%"]))
+        : edPick(r, ["Il governo regge: fiducia al " + v + "%", f.label + " a metà del guado: " + v + "% di consenso", "Fiducia nel governo stabile al " + v + "%"]);
+      a.sub = "La rilevazione settimanale sulla fiducia nell'esecutivo " + f.label + ".";
+      a.body = "Il " + v + "% degli italiani dice di avere fiducia nel governo " + f.label + "." + (stG2 === "avversario" ? " Un dato che dice molto sulla distanza tra le promesse e la realtà." : stG2 === "amico" ? " Un dato che, nonostante le difficoltà, conferma un rapporto solido con il Paese." : " Nei prossimi mesi pesano manovra e scadenze europee.");
+      return a;
+    }
+    if (f.kind === "metric") {
+      var good = f.d > 0;
+      a.kicker = "I dati";
+      a.title = good ? edPick(r, [f.m.label + ": i numeri migliorano", "Segnali positivi su " + f.m.label.toLowerCase(), f.m.label + ", tre mesi in crescita"]) : edPick(r, [f.m.label + ", l'allarme nei dati", "Peggiora " + f.m.label.toLowerCase() + ": il quadro degli ultimi tre mesi", f.m.label + " in calo, il Paese arretra"]);
+      a.sub = "Indicatore a " + edNum(f.v) + " su 10, " + (good ? "+" : "") + edNum(f.d) + " in tre mesi.";
+      a.body = "Negli ultimi tre mesi l'indicatore su " + f.m.label.toLowerCase() + " è " + (good ? "salito" : "sceso") + " di " + edNum(Math.abs(f.d)) + " punti, fino a " + edNum(f.v) + " su 10. " +
+        (good ? "È il miglioramento più netto tra tutti i dati del Paese nel trimestre." : "È il peggioramento più netto tra tutti i dati del Paese nel trimestre.");
+      return a;
+    }
+    if (f.kind === "abroad") {
+      var e = f.e, n = f.n, fl = familyById(e.to), ff = familyById(e.from);
+      a.kicker = n.name;
+      a.title = e.changed ? edPick(r, ["Svolta in " + n.name + ": vince " + e.leader, n.name + " cambia strada, al governo l'area " + (fl ? fl.label.toLowerCase() : e.to), "Terremoto politico in " + n.name]) : edPick(r, [n.name + ", confermato il governo", n.name + ": nessuna sorpresa alle urne"]);
+      a.sub = e.changed ? "Dopo gli anni dell'area " + (ff ? ff.label.toLowerCase() : e.from) + ", " + e.leader + " guiderà il paese." : e.leader + " resta alla guida del paese.";
+      a.body = (e.changed ? "In " + n.name + " gli elettori hanno voltato pagina: la nuova maggioranza è dell'area " + (fl ? fl.label : e.to) + ", e " + e.leader + " si prepara a formare il governo. " : "In " + n.name + " le urne confermano la maggioranza uscente, guidata da " + e.leader + ". ") +
+        "A Roma si guarda soprattutto alle conseguenze per i rapporti bilaterali.";
+      return a;
+    }
+    if (f.kind === "countdown") {
+      a.kicker = "Verso il voto";
+      a.title = edPick(r, ["Mancano " + f.w + " settimane al voto: chi è in vantaggio", "Politiche, il conto alla rovescia: " + f.w + " settimane", "Corsa al voto, le ultime " + f.w + " settimane decisive"]);
+      a.sub = "Coalizioni, candidature e sondaggi: il punto della situazione.";
+      a.body = "A " + f.w + " settimane dalle elezioni politiche i partiti entrano nella fase decisiva della campagna. " + (state.coalPrimary && state.coalPrimary.winnerName ? state.coalPrimary.winnerName + " ha vinto le primarie di coalizione. " : "") + "Ogni punto nei sondaggi, adesso, vale seggi.";
+      return a;
+    }
+    if (f.kind === "world") {
+      a.kicker = f.cat || "Dal mondo";
+      var core = String(f.text).split(/[.:]/)[0];
+      a.title = core.length > 90 ? core.slice(0, 88) + "…" : core;
+      a.body = edSentences(f.text, 3) || f.text;
+      return a;
+    }
+    // log: leggi, mozioni, dossier, cronaca
+    var T = edTitleCore(f.title);
+    a.kicker = f.cat && f.cat.length < 26 ? capitalizeFirst(String(f.cat)) : a.kicker;
+    if (sub && !(f.mine && sub !== "player")) {
+      a.title = st === "amico" ? edPick(r, [T + ", la mossa di " + S + " convince", S + " detta la linea: " + edLc(T), T + ": " + S + " tiene il punto"])
+        : st === "avversario" ? edPick(r, [T + ", bufera su " + S, S + " e il pasticcio di «" + T + "»", T + ": le contraddizioni di " + S])
+        : edPick(r, [T, T + ": cosa cambia", S + ", " + T.charAt(0).toLowerCase() + T.slice(1)]);
+    } else if (f.mine && p) {
+      var stP = edStance(o, "player"), P = p.short || p.name;
+      a.parties = ["player"];
+      a.title = stP === "amico" ? edPick(r, [T + ", la scelta di " + P + " parla al Paese", P + " detta l'agenda: " + edLc(T), T + ": " + P + " spiazza gli avversari"])
+        : stP === "avversario" ? edPick(r, [T + ", passo falso di " + P, P + " e il caso «" + T + "»: piovono critiche", T + ": dubbi e polemiche su " + P])
+        : edPick(r, [T + ", la linea di " + P + " divide", "Cosa c'è dietro la mossa di " + P + ": " + edLc(T), P + ", " + T.charAt(0).toLowerCase() + T.slice(1)]);
+      a.tone = stP;
+    } else a.title = T;
+    var PN = p ? (p.short || p.name) : "";
+    var lab = f.label && f.label !== f.title && f.label.length < 110 ? String(f.label).replace(/^(Il partito|Il tuo partito)\b/i, PN).replace(/\.$/, "") : "";
+    a.sub = lab ? capitalizeFirst(lab) + "." : "";
+    a.body = f.body || "";
+    if (!a.body) {
+      var react = a.tone === "amico" ? "Una scelta netta, che tra gli elettori trova ascolto." : a.tone === "avversario" ? "Una mossa che nei palazzi molti leggono come propaganda." : "In Parlamento e sui social le reazioni non si sono fatte attendere.";
+      a.body = f.mine && p ? (lab ? capitalizeFirst(lab) : PN + " prende posizione") + " su «" + T + "». " + react : T + ". " + react;
+    }
+    // una voce: il leader del partito coinvolto (o un avversario, se la testata è ostile)
+    if (!sub && f.cited && f.cited.length && f.type === "cronaca") { var cq = f.cited[0]; a.quote = { who: edLeader(cq) + " (" + edPartyShort(cq) + ")", text: edPick(r, ["Serve una risposta immediata dello Stato.", "Il governo deve venire a riferire in Aula.", "Non è il momento delle polemiche, ma delle soluzioni."]) }; }
+    if (sub) a.quote = { who: L, text: edPick(r, st === "avversario" ? ["Non accettiamo lezioni da nessuno.", "Chi ci attacca non ha argomenti.", "Andiamo avanti, i fatti ci daranno ragione."] : ["È una scelta di responsabilità verso il Paese.", "Abbiamo mantenuto la parola data.", "Gli italiani chiedono risposte, e noi le diamo."]) };
+    return a;
+  }
+
+  function edScore(o, f) {
+    var pr = ED_PROFILE[o.id] || ED_PROFILE.corriere, txt = ((f.title || "") + " " + (f.body || "") + " " + (f.text || "")).toLowerCase();
+    var s = f.imp * (pr.sez[f.sez] || 0.8);
+    pr.kw.forEach(function (k) { if (txt.indexOf(k) !== -1) s += 1.2; });
+    // la testata parla più volentieri di chi le è vicino (e di chi può attaccare)
+    (f.parties || []).forEach(function (id) { var st = edStance(o, id); if (st === "amico") s += 0.5; if (st === "avversario") s += 0.35; });
+    if (f.kind === "spread" && o.id === "sole24ore") s += 2;
+    // ogni redazione ha il suo fiuto: una preferenza stabile (per testata e notizia) che varia le aperture
+    s += (edHash(o.id + "|" + f.id) % 1000) / 1000 * 1.4;
+    return s;
+  }
+  function edEdition(o, week) {
+    var r = edRng("ed|" + o.id + "|" + week);
+    var facts = edFacts(week);
+    if (!facts.length) facts = [{ kind: "log", title: "Settimana di attesa nei palazzi della politica", body: "Pochi movimenti nei palazzi: i partiti studiano le prossime mosse.", sez: "politica", imp: 1, parties: [] }];
+    var ranked = facts.map(function (f) { return { f: f, s: edScore(o, f) + r() * 0.6 }; }).sort(function (a, b) { return b.s - a.s; });
+    var arts = ranked.slice(0, 14).map(function (x) { return edWrite(o, x.f, r); });
+    var pages = [{ id: "prima", label: "Prima pagina", arts: arts.slice(0, 4) }];
+    ED_SECTIONS.forEach(function (sx) {
+      var list = arts.filter(function (a) { return a.sez === sx[0]; });
+      if (list.length) pages.push({ id: sx[0], label: sx[1], arts: list });
+    });
+    // l'editoriale: la linea della testata sul governo e sul fatto della settimana
+    var gf = edGovFamily(), stG = gf ? outletRelationToPlayer(o.lean, gf) : "neutro", top = arts[0];
+    if (!state.edStaff) state.edStaff = {};
+    if (!state.edStaff[o.id]) state.edStaff[o.id] = generateStaffNameSeeded("ed|" + o.id);
+    var ge = state.govEntity ? govEntityLabel() : "il governo";
+    var ed = { kicker: "L'editoriale", by: state.edStaff[o.id], title: "", body: "" };
+    ed.title = stG === "amico" ? edPick(r, ["Chi governa merita di essere giudicato sui fatti", "Il Paese ha bisogno di stabilità, non di processi sommari", "La strada è giusta, ora serve coraggio"])
+      : stG === "avversario" ? edPick(r, ["Il governo delle promesse mancate", "Quanto ci costa questa maggioranza", "Il Paese merita di più"])
+      : edPick(r, ["Le domande che nessuno fa", "Meno slogan, più numeri", "La politica e il Paese reale"]);
+    ed.body = (top ? "La notizia della settimana è una: «" + top.title.replace(/[.]$/, "") + "». " : "") +
+      (stG === "amico" ? "Chi oggi attacca " + ge + " dimentica da dove siamo partiti. I problemi ci sono, ma la direzione è quella giusta: servono tempo e meno rumore." :
+        stG === "avversario" ? "Si può raccontare il Paese come si vuole, ma i numeri non si piegano alla propaganda: la fiducia nel governo è al " + Math.round(state.consensoGoverno || 0) + "%, e non è un caso." :
+          "Non serve schierarsi per vedere che il dibattito pubblico è sempre più lontano dai problemi concreti. La fiducia nel governo è al " + Math.round(state.consensoGoverno || 0) + "%: un dato su cui riflettere, da destra e da sinistra.");
+    pages.push({ id: "commenti", label: "Commenti", editorial: ed });
+    return { outlet: o, week: week, pages: pages, lead: arts[0] };
+  }
+
+  // ---- la pagina ----
+  var edOpen = null, edPageIdx = 0, edWeek = null;
+  function edDateLine(week) {
+    var d = new Date(gameStartDate().getTime() + (week - 1 + (state.calendarOffset || 0)) * 7 * 86400000);
+    var days = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"], months = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+    return days[d.getDay()] + " " + d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear();
+  }
+  function edArticleHtml(a, big) {
+    return '<article class="ed-art' + (big ? " big" : "") + '"><div class="ed-kick">' + fxEsc(a.kicker) + "</div><h4>" + fxEsc(a.title) + "</h4>" +
+      (a.sub ? '<p class="ed-sub">' + fxEsc(a.sub) + "</p>" : "") + '<p class="ed-body">' + fxEsc(a.body) + "</p>" +
+      (a.quote ? '<blockquote class="ed-q">«' + fxEsc(a.quote.text) + "» <span>— " + fxEsc(a.quote.who) + "</span></blockquote>" : "") + "</article>";
+  }
+  function edReaderHtml() {
+    var o = OUTLETS.filter(function (x) { return x.id === edOpen; })[0]; if (!o) return "";
+    var week = edWeek || state.turn, ed = edEdition(o, week), pr = ED_PROFILE[o.id] || {};
+    if (edPageIdx >= ed.pages.length) edPageIdx = 0;
+    var pg = ed.pages[edPageIdx];
+    var html = '<div class="ed-reader" data-ed-outlet="' + o.id + '"><div class="ed-bar"><button type="button" class="ghost-btn ed-b" data-ed-close>← Edicola</button>' +
+      '<select class="ed-week" data-ed-week>' + [0, 1, 2, 3].filter(function (k) { return state.turn - k >= 1; }).map(function (k) { var w = state.turn - k; return '<option value="' + w + '"' + (w === week ? " selected" : "") + ">" + (k === 0 ? "Numero di oggi" : "Settimana " + w) + "</option>"; }).join("") + "</select></div>" +
+      '<div class="ed-paper ed-flip"><div class="ed-mast"><div class="ed-name">' + fxEsc(o.name) + '</div><div class="ed-meta">Anno ' + (pr.anno || "I") + " · N. " + (week + 120) + " · " + edDateLine(week) + " · € " + (pr.price || "1,80") + "</div></div>" +
+      '<nav class="ed-tabs">' + ed.pages.map(function (x, k) { return '<button type="button" class="ed-tab' + (k === edPageIdx ? " on" : "") + '" data-ed-page="' + k + '">' + x.label + "</button>"; }).join("") + "</nav>";
+    if (pg.editorial) {
+      var e = pg.editorial;
+      html += '<div class="ed-page"><article class="ed-art big ed-edit"><div class="ed-kick">' + e.kicker + "</div><h4>" + fxEsc(e.title) + '</h4><p class="ed-by">di ' + fxEsc(e.by) + '</p><p class="ed-body">' + fxEsc(e.body) + "</p></article></div>";
+    } else if (pg.id === "prima") {
+      html += '<div class="ed-page ed-front">' + (pg.arts[0] ? edArticleHtml(pg.arts[0], true) : "") + '<div class="ed-cols">' + pg.arts.slice(1).map(function (a) { return edArticleHtml(a, false); }).join("") + "</div></div>";
+    } else {
+      html += '<div class="ed-page"><div class="ed-sec">' + pg.label + "</div>" + pg.arts.map(function (a, k) { return edArticleHtml(a, k === 0); }).join("") + "</div>";
+    }
+    html += '<div class="ed-foot"><button type="button" class="ghost-btn ed-b" data-ed-turn="-1"' + (edPageIdx === 0 ? " disabled" : "") + '>‹ Pagina precedente</button><span>' + (edPageIdx + 1) + " / " + ed.pages.length + '</span><button type="button" class="ghost-btn ed-b" data-ed-turn="1"' + (edPageIdx >= ed.pages.length - 1 ? " disabled" : "") + ">Pagina successiva ›</button></div></div></div>";
+    return html;
+  }
+  function edStandHtml() {
+    var html = '<div class="ed-stand">';
+    OUTLETS.forEach(function (o) {
+      var ed = edEdition(o, state.turn), lead = ed.lead;
+      html += '<button type="button" class="ed-cover" data-ed-open="' + o.id + '"><span class="ed-cover-name">' + fxEsc(o.name) + '</span><span class="ed-cover-rule"></span>' +
+        '<span class="ed-cover-kick">' + fxEsc(lead ? lead.kicker : "") + '</span><span class="ed-cover-title">' + fxEsc(lead ? lead.title : "") + "</span></button>";
+    });
+    return html + "</div>";
+  }
+  function edSectionHtml() {
+    return '<section aria-label="Prime pagine" class="ed-section"><h3>🗞️ L\'edicola</h3>' +
+      (edOpen ? edReaderHtml() : '<p class="ci-hint">I giornali di questa settimana: ognuno sceglie le sue notizie e le racconta a modo suo. Tocca una testata per sfogliarla.</p>' + edStandHtml()) + "</section>";
+  }
+  var edOrigPrime = renderPrimePagine;
+  renderPrimePagine = function () {
+    var p = state.player;
+    if (!p || isPR()) return edOrigPrime.apply(this, arguments);
+    try { return edSectionHtml(); } catch (e) { if (window.console) console.error(e); return edOrigPrime.apply(this, arguments); }
+  };
+  function edRefresh(anim) {
+    var sec = document.querySelector("section.ed-section"); if (!sec) return;
+    var tmp = document.createElement("div"); tmp.innerHTML = edSectionHtml();
+    var ns = tmp.firstChild; sec.replaceWith(ns);
+    if (anim) { var pp = ns.querySelector(".ed-paper"); if (pp) { pp.classList.remove("ed-flip"); void pp.offsetWidth; pp.classList.add(anim); } }
+    if (anim === "ed-open") ns.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target.closest && ev.target.closest("[data-ed-open],[data-ed-close],[data-ed-page],[data-ed-turn]"); if (!t) return;
+    if (t.hasAttribute("data-ed-open")) { edOpen = t.getAttribute("data-ed-open"); edPageIdx = 0; edWeek = null; edRefresh("ed-open"); }
+    else if (t.hasAttribute("data-ed-close")) { edOpen = null; edRefresh(null); }
+    else if (t.hasAttribute("data-ed-page")) { var k = +t.getAttribute("data-ed-page"); var dir = k > edPageIdx ? "ed-next" : "ed-prev"; edPageIdx = k; edRefresh(dir); }
+    else { var d = +t.getAttribute("data-ed-turn"); edPageIdx = Math.max(0, edPageIdx + d); edRefresh(d > 0 ? "ed-next" : "ed-prev"); }
+  });
+  document.addEventListener("change", function (ev) {
+    var s = ev.target.closest && ev.target.closest("[data-ed-week]"); if (!s) return;
+    edWeek = +s.value; edPageIdx = 0; edRefresh("ed-open");
+  });
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = [
+      ".ed-stand{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.6rem}",
+      ".ed-cover{display:flex;flex-direction:column;gap:.3rem;text-align:left;font:inherit;cursor:pointer;background:#f4efe4;color:#1b1b1b;border:0;border-radius:6px;padding:.6rem .6rem .8rem;min-height:150px;box-shadow:0 6px 18px -8px rgba(0,0,0,.6);transition:transform .2s ease}",
+      ".ed-cover:hover{transform:translateY(-3px) rotate(-.4deg)}",
+      ".ed-cover-name{font-family:Georgia,'Times New Roman',serif;font-weight:700;font-size:1rem;text-align:center;letter-spacing:.2px}",
+      ".ed-cover-rule{height:3px;border-top:1px solid #1b1b1b;border-bottom:1px solid #1b1b1b}",
+      ".ed-cover-kick{font-size:.6rem;text-transform:uppercase;letter-spacing:1px;color:#9a1c1c;font-weight:700}",
+      ".ed-cover-title{font-family:Georgia,serif;font-weight:700;font-size:.88rem;line-height:1.2}",
+      ".ed-bar{display:flex;gap:.5rem;align-items:center;justify-content:space-between;margin-bottom:.5rem}",
+      ".ed-week{font:inherit;font-size:.8rem;background:var(--panel-solid);color:var(--text);border:1px solid var(--border-strong);border-radius:8px;padding:.3rem .4rem}",
+      ".ed-paper{background:#f6f1e6;color:#1d1d1d;border-radius:6px;padding:.8rem .9rem 1rem;box-shadow:0 12px 30px -12px rgba(0,0,0,.7);font-family:Georgia,'Times New Roman',serif;transform-origin:left center}",
+      ".ed-mast{text-align:center;border-bottom:3px double #1d1d1d;padding-bottom:.4rem;margin-bottom:.4rem}",
+      ".ed-name{font-size:clamp(1.5rem,7vw,2.3rem);font-weight:700;line-height:1.05}",
+      ".ed-meta{font-family:var(--font-body);font-size:.62rem;text-transform:uppercase;letter-spacing:.8px;color:#555;margin-top:.25rem}",
+      ".ed-tabs{display:flex;gap:.2rem;overflow-x:auto;border-bottom:1px solid #1d1d1d;margin-bottom:.6rem;padding-bottom:.3rem;scrollbar-width:none}",
+      ".ed-tab{font-family:var(--font-body);font-size:.7rem;text-transform:uppercase;letter-spacing:.6px;background:transparent;border:0;color:#666;padding:.25rem .45rem;cursor:pointer;white-space:nowrap;border-radius:4px}",
+      ".ed-tab.on{color:#fff;background:#9a1c1c}",
+      ".ed-art{border-bottom:1px solid rgba(0,0,0,.18);padding:.55rem 0}",
+      ".ed-art h4{margin:.15rem 0 .25rem;font-size:1.02rem;line-height:1.22;font-weight:700}",
+      ".ed-art.big h4{font-size:1.45rem;line-height:1.12}",
+      ".ed-kick{font-family:var(--font-body);font-size:.6rem;text-transform:uppercase;letter-spacing:1px;color:#9a1c1c;font-weight:700}",
+      ".ed-sub{font-style:italic;margin:.1rem 0 .3rem;color:#333;font-size:.9rem}",
+      ".ed-body{margin:0;font-size:.86rem;line-height:1.45;color:#222}",
+      ".ed-art.big .ed-body::first-letter{font-size:2.2em;float:left;line-height:.9;margin:.05em .08em 0 0;font-weight:700}",
+      ".ed-q{margin:.4rem 0 0;padding-left:.6rem;border-left:3px solid #9a1c1c;font-size:.85rem;font-style:italic}.ed-q span{font-style:normal;color:#666;font-size:.75rem}",
+      ".ed-cols{display:grid;grid-template-columns:1fr;gap:0 1rem}",
+      "@media (min-width:640px){.ed-cols{grid-template-columns:1fr 1fr}}",
+      ".ed-sec{font-family:var(--font-body);font-weight:800;text-transform:uppercase;letter-spacing:2px;font-size:.8rem;border-bottom:2px solid #1d1d1d;padding-bottom:.2rem}",
+      ".ed-by{font-family:var(--font-body);font-size:.72rem;color:#666;margin:.1rem 0 .4rem}",
+      ".ed-edit h4{font-style:italic}",
+      ".ed-foot{display:flex;align-items:center;justify-content:space-between;gap:.4rem;margin-top:.7rem;font-family:var(--font-body);font-size:.72rem;color:#555}",
+      ".ed-paper .ed-b{color:#1d1d1d;border-color:rgba(0,0,0,.3);font-size:.72rem}",
+      ".ed-paper .ed-b[disabled]{opacity:.35}",
+      "html.fx .ed-paper.ed-next{animation:edNext .45s ease-out both}html.fx .ed-paper.ed-prev{animation:edPrev .45s ease-out both}html.fx .ed-paper.ed-open{animation:edOpen .5s cubic-bezier(.2,1.1,.4,1) both}",
+      "@keyframes edNext{from{transform:perspective(900px) rotateY(-28deg);opacity:.3}to{transform:none;opacity:1}}",
+      "@keyframes edPrev{from{transform:perspective(900px) rotateY(28deg);opacity:.3;transform-origin:right center}to{transform:none;opacity:1}}",
+      "@keyframes edOpen{from{transform:scale(.9) translateY(14px);opacity:0}to{transform:none;opacity:1}}"
     ].join("\n");
     document.head.appendChild(css);
   })();
