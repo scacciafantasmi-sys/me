@@ -51120,6 +51120,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "14 dicembre 2026", m: "partito", t: "Il bilancio dello Stato diventa una vera Legge di Bilancio interattiva", x: "In Scheda Paese il bilancio è ora un documento vero: entrate, uscite e saldo; deficit, debito e spread confrontati con i limiti europei; due grafici su dove vanno i soldi e da dove arrivano. Sotto c'è la manovra con il tesoretto annuale, voce per voce. Se sei Presidente del Consiglio la scrivi tu con i cursori (a destra stanzi, a sinistra tagli) e vedi in diretta come cambia il deficit; poi la approvi. Se sei in maggioranza senza guidare il governo, o all'opposizione, la consulti: vedi le intenzioni del governo e il resoconto di com'è andata la manovra dell'anno prima." },
     { d: "14 dicembre 2026", m: "partito", t: "Sondaggi tematici sui giornali", x: "Ogni giornale dell'edicola ha ora una pagina Sondaggi, e a volte un sondaggio finisce in prima pagina. Le domande cambiano con quello che succede: fiducia nei leader (te compreso), i problemi più sentiti dagli italiani, il giudizio sul governo, la legge appena approvata, il voto in un paese straniero, le guerre in corso, la direzione del Paese e, vicino alle elezioni, le intenzioni di voto per coalizione. Ogni testata ha il suo istituto, con numeri leggermente diversi e un titolo che segue la linea del giornale." },
     { d: "14 dicembre 2026", m: "partito", t: "Political, il social della politica, e il talk show in diretta", x: "Nella pagina Stampa arriva Political, un social dove i leader commentano i fatti veri della settimana (leggi, sondaggi, spread, voti all'estero, cronaca), si rispondono tra loro e rispondono a te citando le tue parole e i numeri del momento. Puoi pubblicare fino a 3 post a settimana, rispondere a chiunque e finire tra le tendenze: un post può diventare virale, anche contro di te. Le tue dichiarazioni finiscono anche su Political e ricevono risposte nel merito; le dichiarazioni dei leader CPU, quando possono, parlano dei fatti reali del momento. Ogni 4 settimane arriva un invito in TV: scegli il talk show, rispondi al conduttore e all'avversario e guarda l'applausometro. Ogni trasmissione ha il suo pubblico." },
     { d: "14 dicembre 2026", m: "tutte", t: "Mappa dei governi nel mondo e rete delle alleanze", x: "In Estero c'è una mappa del mondo colorata per orientamento dei governi in carica, con zoom sull'Europa: tocca un paese per vedere leader, rapporti con l'Italia e prossimo voto, o un colore della legenda per evidenziare quell'area. Cambia quando un paese cambia governo alle elezioni. In Alleanze c'è la rete di tutte le coalizioni in campo, non solo la tua, con i totali nei sondaggi e i tuoi rapporti con gli altri partiti." },
@@ -67155,6 +67156,168 @@
       ".sq-note{margin:.2rem 0 0;font-size:.7rem;opacity:.7;font-style:italic}";
     document.head.appendChild(css);
   })();
+
+  // ---------- Bilancio dello Stato interattivo ----------
+  // Richiesto dall'autore: «il bilancio fallo come se fosse un vero bilancio interattivo, che puoi modificare
+  // se sei Presidente del Consiglio e consultare se non lo sei o sei all'opposizione». Stessi meccanismi di
+  // prima (tesoretto discrezionale, voci di BUDGET_CATEGORIES, esito a fine anno in resolveAnnualBudget),
+  // ma con una vera Legge di Bilancio: i saldi con i limiti europei, da dove arrivano e dove vanno i soldi,
+  // la manovra a cursori con l'effetto in diretta sul deficit, e chi non governa vede le intenzioni del
+  // governo e il resoconto dell'anno passato.
+  var blDraft = null, blOpenCat = {};
+  function blPremier() { return !!(state.player && state.cabinet && state.cabinet.premierId === "player"); }
+  function blWeeksLeft() { return Math.max(0, 52 - (state.turn - (state.lastBudgetReviewTurn || 0))); }
+  function blYear() { try { var d = new Date(gameStartDate().getTime() + (state.turn - 1 + (state.calendarOffset || 0)) * 7 * 86400000); return d.getFullYear() + (d.getMonth() >= 9 ? 1 : 0); } catch (e) { return ""; } }
+  function blMld(v) { return fmtEuroMld(Math.round(v * 10) / 10); }
+  var blPrev = null;
+  function blCpuPreview() {
+    var key = state.turn + "|" + currentGoverningFamilyId() + "|" + budgetPoolTotal();
+    if (blPrev && blPrev.key === key) return blPrev.out;
+    var keep = state.budgetAllocations, out = {};
+    try { state.budgetAllocations = {}; applyCpuBudgetAllocation(); out = state.budgetAllocations || {}; } catch (e) { out = {}; }
+    state.budgetAllocations = keep; blPrev = { key: key, out: out }; return out;
+  }
+  function blAlloc() {
+    if (blPremier()) { if (!blDraft) blDraft = Object.assign({}, state.budgetAllocations || {}); return blDraft; }
+    return blCpuPreview();
+  }
+  function blTotals(al) { var a = 0, c = 0; Object.keys(al).forEach(function (k) { var v = +al[k] || 0; if (v > 0) a += v; else c -= v; }); var pool = budgetPoolTotal(); return { pool: pool, alloc: a, cut: c, residuo: Math.max(0, pool - a + c), over: Math.max(0, a - pool - c) }; }
+  function blProjection(t) {
+    var b = bilancioEnsure(), pil = state.pilMld || BILANCIO_PIL_BASE;
+    var net = Math.min(t.alloc, t.pool + t.cut) - t.cut - t.residuo;
+    return { now: state.deficitPil, next: (-(b.entrate - b.uscite) + net) / pil * 100, net: net };
+  }
+  function blDonut(segs, total, label, sub) {
+    var R = 54, C = 2 * Math.PI * R, acc = 0;
+    var circles = segs.map(function (s, i) {
+      var f = s.v / total, d = (f * C).toFixed(2), off = (-acc * C).toFixed(2); acc += f;
+      return '<circle r="' + R + '" cx="70" cy="70" fill="none" stroke="' + s.c + '" stroke-width="22" stroke-dasharray="' + d + " " + C.toFixed(2) + '" stroke-dashoffset="' + off + '" class="bl-seg" style="animation-delay:' + (i * 0.06).toFixed(2) + 's"><title>' + fxEsc(s.l) + ": " + blMld(s.v) + "</title></circle>";
+    }).join("");
+    return '<div class="bl-donut"><svg viewBox="0 0 140 140" role="img" aria-label="' + fxEsc(label) + '"><g transform="rotate(-90 70 70)">' + circles + '</g><text x="70" y="66" class="bl-dt">' + fxEsc(sub) + '</text><text x="70" y="84" class="bl-dv">' + blMld(total) + "</text></svg>" +
+      '<ul class="bl-leg">' + segs.map(function (s) { return '<li><i style="background:' + s.c + '"></i><span>' + fxEsc(s.l) + "</span><b>" + blMld(s.v) + " · " + Math.round(s.v / total * 100) + "%</b></li>"; }).join("") + "</ul></div>";
+  }
+  function blGauge(label, v, max, mark, markLbl, good, txt) {
+    var w = clamp(v / max * 100, 0, 100), m = mark / max * 100, bad = good === "low" ? v > mark : v < mark;
+    return '<div class="bl-g"><div class="bl-gh"><span>' + label + '</span><b class="' + (bad ? "bad" : "ok") + '">' + (txt || fmt1(v).replace(".", ",") + "%") + '</b></div><div class="bl-gb"><span style="width:' + w.toFixed(1) + '%" class="' + (bad ? "bad" : "ok") + '"></span><i style="left:' + m.toFixed(1) + '%"></i></div><div class="bl-gm" style="padding-left:calc(' + m.toFixed(1) + '% - 1.5rem)">' + markLbl + "</div></div>";
+  }
+  function blOverviewHtml() {
+    var b = bilancioEnsure(); if (!b) return "";
+    var u = usciteTotali(), saldo = b.entrate - u, pil = state.pilMld || BILANCIO_PIL_BASE, debMld = state.debitoPil * pil / 100;
+    var spread = typeof state.spreadBps === "number" ? state.spreadBps : 120;
+    var interessi = clamp(debMld * (0.022 + spread / 10000 * 0.6), u * 0.05, u * 0.16);
+    var spesa = [["Pensioni", 0.29, "#6d5bd0"], ["Sanità", 0.135, "#e0607e"], ["Interessi sul debito", interessi / u, "#c8443a"], ["Istruzione e ricerca", 0.085, "#3b82f6"], ["Welfare e assistenza", 0.095, "#19a974"], ["Difesa e sicurezza", 0.06, "#2f4f8f"], ["Trasporti e infrastrutture", 0.05, "#d99a1c"]];
+    var used = spesa.reduce(function (s, x) { return s + x[1]; }, 0);
+    spesa.push(["Pubblica amministrazione e altro", Math.max(0.02, 1 - used), "#8a8f98"]);
+    var tot = spesa.reduce(function (s, x) { return s + x[1]; }, 0);
+    var segU = spesa.map(function (x) { return { l: x[0], v: x[1] / tot * u, c: x[2] }; });
+    var entr = [["Contributi sociali", 0.29, "#19a974"], ["IRPEF", 0.23, "#3b82f6"], ["IVA", 0.155, "#e3b23c"], ["IRES e imposte sulle imprese", 0.06, "#6d5bd0"], ["Altre imposte e accise", 0.17, "#e0607e"], ["Altre entrate", 0.095, "#8a8f98"]];
+    var segE = entr.map(function (x) { return { l: x[0], v: x[1] * b.entrate, c: x[2] }; });
+    var h = '<div class="bl-kpis">' +
+      '<div class="bl-k"><span>Entrate</span><b>' + blMld(b.entrate) + '</b></div><div class="bl-k"><span>Uscite</span><b>' + blMld(u) + "</b>" + (Math.abs(b.extra || 0) >= 1 ? '<small>di cui una tantum ' + blMld(b.extra) + "</small>" : "") + '</div>' +
+      '<div class="bl-k ' + (saldo >= 0 ? "good" : "bad") + '"><span>Saldo</span><b>' + (saldo >= 0 ? "+" : "") + blMld(saldo) + '</b></div><div class="bl-k"><span>PIL</span><b>' + blMld(pil) + "</b></div></div>" +
+      '<div class="bl-gauges">' + blGauge("Deficit / PIL", Math.max(0, state.deficitPil), 8, 3, "limite UE 3%", "low") + blGauge("Debito / PIL", state.debitoPil, 200, 60, "obiettivo UE 60%", "low") + blGauge("Spread BTP-Bund", spread, 500, 250, "allarme 250", "low", Math.round(spread) + " punti") + "</div>" +
+      '<div class="bl-donuts">' + blDonut(segU, u, "Dove vanno i soldi", "Uscite") + blDonut(segE, b.entrate, "Da dove arrivano i soldi", "Entrate") + "</div>" +
+      '<p class="ci-hint">Composizione stimata sulla struttura reale della spesa italiana; gli interessi crescono con il debito e con lo spread. Totali, saldo, deficit e debito sono quelli veri della partita.</p>';
+    return h;
+  }
+  function blManovraHtml() {
+    var p = state.player, prem = blPremier(), al = blAlloc(), t = blTotals(al), pr = blProjection(t), pool = t.pool;
+    var lo = -Math.round(pool * 0.04), hi = Math.round(pool * 0.2);
+    var who = prem ? "Sei a Palazzo Chigi: la manovra la scrivi tu." : (p && p.parliamentRole === "governo" ? "Sei in maggioranza, ma la manovra la scrive chi guida il governo (" + govEntityLabel() + ")." : "Sei all'opposizione: puoi consultare la manovra, non modificarla.");
+    var h = '<div class="bl-man" data-bl-man data-bl-pool="' + pool + '"><div class="bl-mh"><div><p class="ts-eyebrow">La manovra · tesoretto discrezionale</p><strong>' + blMld(pool) + "</strong> <span class=\"pl-h\">da decidere entro " + blWeeksLeft() + " settimane</span></div><span class=\"chip " + (prem ? "good" : "neutral") + '">' + (prem ? "✏️ Modificabile" : "👁️ Sola lettura") + "</span></div>" +
+      '<p class="ci-hint">' + who + (prem ? " Sposta i cursori: a destra si stanzia, a sinistra si taglia. Quello che non stanzi è risparmio e abbassa il deficit; stanziare più del tesoretto (più i tagli) non si può: l'eccesso viene riproporzionato." : " Qui sotto " + (state.budgetAllocations && Object.keys(state.budgetAllocations).length && !prem ? "le scelte" : "le intenzioni stimate") + " del governo, in base alla sua linea politica: le decide a fine anno.") + "</p>" +
+      '<div class="bl-res"><div class="bl-rb"><span class="a" data-bl-bar="a" style="width:' + clamp(t.alloc / (pool + t.cut || 1) * 100, 0, 100).toFixed(1) + '%"></span></div><div class="bl-rl"><span>Stanziato <b data-bl-v="a">' + blMld(t.alloc) + '</b></span><span>Tagli <b data-bl-v="c">' + blMld(t.cut) + '</b></span><span>Risparmio <b data-bl-v="r">' + blMld(t.residuo) + '</b></span></div>' +
+      '<p class="bl-proj" data-bl-proj>Deficit/PIL oggi <b>' + fmt1(pr.now).replace(".", ",") + "%</b> → con questa manovra, a fine anno <b class=\"" + (pr.next > 3 ? "bad" : "ok") + '">' + fmt1(pr.next).replace(".", ",") + "%</b>" + (pr.next > 3 ? " · sopra il limite europeo" : "") + '</p><p class="bl-over" data-bl-over' + (t.over > 0 ? "" : " hidden") + ">⚠️ Stai stanziando " + blMld(t.over) + " oltre il disponibile: verrà riproporzionato.</p></div>";
+    h += '<div class="bl-cats">' + BUDGET_CATEGORIES.map(function (cat) {
+      var sum = cat.subs.reduce(function (s, sub) { return s + (+al[cat.id + "." + sub.id] || 0); }, 0), mv = state.countryProfile && state.countryProfile[cat.metric];
+      var open = blOpenCat[cat.id];
+      var row = '<div class="bl-cat' + (open ? " open" : "") + '" data-bl-cat="' + cat.id + '"><button type="button" class="bl-ch" data-bl-toggle="' + cat.id + '"><span class="bl-cn">' + fxEsc(cat.label) + "</span>" + (typeof mv === "number" ? '<span class="pl-h">indicatore ' + fmt1(mv).replace(".", ",") + "/10</span>" : "") + '<b data-bl-cs="' + cat.id + '" class="' + (sum > 0 ? "up" : sum < 0 ? "down" : "") + '">' + (sum > 0 ? "+" : "") + blMld(sum) + "</b><span class=\"bl-car\">▾</span></button>";
+      if (open) row += '<div class="bl-subs">' + cat.subs.map(function (sub) {
+        var key = cat.id + "." + sub.id, v = +al[key] || 0;
+        return '<label class="bl-sub"><span class="bl-sl">' + fxEsc(sub.label) + '</span><input type="range" min="' + lo + '" max="' + hi + '" step="0.5" value="' + v + '" data-bl-key="' + key + '"' + (prem ? "" : " disabled") + '><b data-bl-sv="' + key + '" class="' + (v > 0 ? "up" : v < 0 ? "down" : "") + '">' + (v > 0 ? "+" : "") + fmt1(v).replace(".", ",") + "</b></label>";
+      }).join("") + "</div>";
+      return row + "</div>";
+    }).join("") + "</div>";
+    if (prem) h += '<div class="bl-act"><button type="button" class="pl-send" data-bl-save>Approva la manovra</button>' + (state.lastYearBudgetAllocations && Object.keys(state.lastYearBudgetAllocations).length ? '<button type="button" class="ghost-btn" data-bl-last>Riparti dall\'anno scorso</button>' : "") + '<button type="button" class="ghost-btn" data-bl-zero>Azzera</button></div>';
+    return h + "</div>";
+  }
+  function blHistoryHtml() {
+    var H = state.budgetHistory || []; if (!H.length) return '<p class="ci-hint">Il primo resoconto arriverà alla chiusura del primo anno di bilancio.</p>';
+    var last = H[0];
+    return '<details class="bl-hist"><summary>Com\'è andata l\'ultima manovra (settimana ' + last.week + ", " + fxEsc(last.govLabel) + ')</summary><p class="ci-hint">Stanziati ' + blMld(last.totalAllocated) + " · " + last.positives + " riusciti · " + last.negatives + " sprechi o fallimenti" + (last.totalCut ? " · tagli " + blMld(last.totalCut) : "") + (last.totalResiduo ? " · risparmio " + blMld(last.totalResiduo) : "") + (last.saldoAnno !== undefined ? " · anno chiuso in " + (last.saldoAnno >= 0 ? "avanzo" : "disavanzo") + " di " + blMld(Math.abs(last.saldoAnno)) : "") + "</p>" +
+      '<ul class="enacted-policy-list">' + last.lines.map(function (l) { return "<li><strong>" + l.catLabel + " — " + l.subLabel + '</strong> <span class="ci-hint">(' + blMld(l.amount) + ')</span> <span class="budget-outcome ' + l.outcome + '">' + l.outcome.toUpperCase() + "</span><br>" + l.note + "</li>"; }).join("") + "</ul>" +
+      (H.length > 1 ? '<p class="ci-hint">Saldo degli anni precedenti: ' + H.slice(1).map(function (x) { return "sett. " + x.week + " " + (x.saldoAnno >= 0 ? "+" : "") + blMld(x.saldoAnno || 0); }).join(" · ") + "</p>" : "") + "</details>";
+  }
+  var blOrigBilancio = renderBilancioStato, blOrigAlloc = renderBudgetAllocation;
+  renderBilancioStato = function () {
+    try {
+      if (!state.player || !bilancioEnsure() || isPR()) return blOrigBilancio.apply(this, arguments);
+      if (blPremier() && (!state.lastYearBudgetAllocations || !Object.keys(state.lastYearBudgetAllocations).length)) { var rc = reconstructLastYearBudgetAllocations(); if (rc) state.lastYearBudgetAllocations = rc; }
+      return '<section aria-label="Bilancio dello Stato" class="bl-wrap" data-bl-root><div class="bl-top"><div><p class="ts-eyebrow">Legge di Bilancio ' + blYear() + '</p><h3>📒 Il bilancio dello Stato</h3></div></div>' + blOverviewHtml() + blManovraHtml() + blHistoryHtml() + "</section>";
+    } catch (e) { if (window.console) console.error(e); return blOrigBilancio.apply(this, arguments); }
+  };
+  renderBudgetAllocation = function () {
+    try { if (state.player && bilancioEnsure() && !isPR()) return ""; } catch (e) {}
+    return blOrigAlloc.apply(this, arguments);
+  };
+  function blLive(root) {
+    var al = {}; root.querySelectorAll("[data-bl-key]").forEach(function (i) { al[i.getAttribute("data-bl-key")] = +i.value; });
+    var full = Object.assign({}, blDraft || {}, al); if (blPremier()) blDraft = full;
+    var t = blTotals(full), pr = blProjection(t);
+    var set = function (sel, v) { var e = root.querySelector(sel); if (e) e.textContent = v; };
+    set('[data-bl-v="a"]', blMld(t.alloc)); set('[data-bl-v="c"]', blMld(t.cut)); set('[data-bl-v="r"]', blMld(t.residuo));
+    var bar = root.querySelector('[data-bl-bar="a"]'); if (bar) bar.style.width = clamp(t.alloc / (t.pool + t.cut || 1) * 100, 0, 100).toFixed(1) + "%";
+    var pj = root.querySelector("[data-bl-proj]"); if (pj) pj.innerHTML = "Deficit/PIL oggi <b>" + fmt1(pr.now).replace(".", ",") + "%</b> → con questa manovra, a fine anno <b class=\"" + (pr.next > 3 ? "bad" : "ok") + '">' + fmt1(pr.next).replace(".", ",") + "%</b>" + (pr.next > 3 ? " · sopra il limite europeo" : "");
+    var ov = root.querySelector("[data-bl-over]"); if (ov) { ov.hidden = !(t.over > 0); ov.textContent = "⚠️ Stai stanziando " + blMld(t.over) + " oltre il disponibile: verrà riproporzionato."; }
+    BUDGET_CATEGORIES.forEach(function (cat) {
+      var e = root.querySelector('[data-bl-cs="' + cat.id + '"]'); if (!e) return;
+      var s = cat.subs.reduce(function (a, sub) { return a + (+full[cat.id + "." + sub.id] || 0); }, 0);
+      e.textContent = (s > 0 ? "+" : "") + blMld(s); e.className = s > 0 ? "up" : s < 0 ? "down" : "";
+    });
+  }
+  function blApprove() {
+    var al = blDraft || {}, pool = budgetPoolTotal(), pos = 0, cut = 0;
+    Object.keys(al).forEach(function (k) { var v = +al[k] || 0; if (v > 0) pos += v; else cut -= v; });
+    var cap = pool + cut, scale = pos > cap && pos > 0 ? cap / pos : 1, out = {};
+    Object.keys(al).forEach(function (k) { var v = +al[k] || 0; if (v) out[k] = v > 0 ? Math.round(v * scale * 10) / 10 : Math.round(v * 10) / 10; });
+    state.budgetAllocations = out; blDraft = null;
+    return scale < 1;
+  }
+  (function () {
+    var css = document.createElement("style");
+    css.textContent =
+      ".bl-wrap{border:1px solid var(--border);border-radius:18px;padding:.8rem;margin:.8rem 0;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,transparent),transparent 40%)}.bl-top h3{margin:.1rem 0 .5rem}" +
+      ".bl-kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:.45rem}@media (min-width:640px){.bl-kpis{grid-template-columns:repeat(4,1fr)}}.bl-k{border:1px solid var(--border);border-radius:12px;padding:.5rem .6rem;display:grid}.bl-k span{font-size:.75rem;color:var(--muted)}.bl-k b{font-size:1.15rem;font-variant-numeric:tabular-nums}.bl-k small{font-size:.7rem;color:var(--muted)}.bl-k.good b{color:var(--good,#30a46c)}.bl-k.bad b{color:#e5484d}" +
+      ".bl-gauges{display:grid;gap:.6rem;margin:.8rem 0}@media (min-width:640px){.bl-gauges{grid-template-columns:repeat(3,1fr)}}.bl-gh{display:flex;justify-content:space-between;font-size:.82rem}.bl-gh b.bad{color:#e5484d}.bl-gh b.ok{color:var(--good,#30a46c)}" +
+      ".bl-gb{position:relative;height:10px;border-radius:99px;background:color-mix(in srgb,var(--border) 70%,transparent);margin:.25rem 0 .15rem}.bl-gb span{display:block;height:100%;border-radius:99px;transition:width .8s cubic-bezier(.2,.8,.2,1)}.bl-gb span.ok{background:#30a46c}.bl-gb span.bad{background:linear-gradient(90deg,#e3b23c,#e5484d)}.bl-gb i{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);opacity:.7}.bl-gm{font-size:.68rem;color:var(--muted);white-space:nowrap}" +
+      ".bl-donuts{display:grid;gap:.8rem}@media (min-width:640px){.bl-donuts{grid-template-columns:1fr 1fr}}.bl-donut{display:grid;grid-template-columns:1fr;gap:.5rem;align-items:center;justify-items:center;min-width:0}@media (min-width:460px){.bl-donut{grid-template-columns:130px 1fr;justify-items:stretch}}.bl-donut svg{width:130px;height:130px}.bl-dt{fill:currentColor;opacity:.65;font-size:10px;text-anchor:middle}.bl-donut .bl-leg{width:100%;min-width:0}.bl-dv{fill:var(--text);font-size:12px;font-weight:700;text-anchor:middle}" +
+      "html.fx .bl-seg{animation:blSeg .9s ease-out both}@keyframes blSeg{from{stroke-dasharray:0 400}}.bl-leg{list-style:none;margin:0;padding:0;display:grid;gap:.2rem;font-size:.76rem}.bl-leg li{display:grid;grid-template-columns:.7rem minmax(0,1fr) auto;gap:.35rem;align-items:center}.bl-leg span{overflow-wrap:anywhere}.bl-leg i{width:.7rem;height:.7rem;border-radius:3px}.bl-leg b{font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}" +
+      ".bl-man{margin-top:.9rem;border-top:1px solid var(--border);padding-top:.7rem}.bl-mh{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap}.bl-mh strong{font-size:1.3rem}" +
+      ".bl-res{border:1px solid var(--border);border-radius:12px;padding:.55rem .65rem;margin:.5rem 0}.bl-rb{height:12px;border-radius:99px;background:color-mix(in srgb,#30a46c 25%,transparent);overflow:hidden}.bl-rb .a{display:block;height:100%;background:var(--accent-grad,var(--accent));transition:width .35s}" +
+      ".bl-rl{display:flex;justify-content:space-between;gap:.4rem;flex-wrap:wrap;font-size:.78rem;color:var(--muted);margin-top:.3rem}.bl-rl b{color:var(--text)}.bl-proj{margin:.4rem 0 0;font-size:.85rem}.bl-proj b.bad{color:#e5484d}.bl-proj b.ok{color:var(--good,#30a46c)}.bl-over{margin:.3rem 0 0;font-size:.8rem;color:#e5484d}" +
+      ".bl-cats{display:grid;gap:.35rem}.bl-cat{border:1px solid var(--border);border-radius:12px;overflow:hidden}.bl-ch{width:100%;display:grid;grid-template-columns:1fr auto auto auto;gap:.5rem;align-items:center;border:0;background:transparent;color:inherit;font:inherit;padding:.55rem .65rem;cursor:pointer;text-align:left}.bl-cn{font-weight:600}.bl-ch b{font-variant-numeric:tabular-nums}.bl-car{transition:transform .25s;color:var(--muted)}.bl-cat.open .bl-car{transform:rotate(180deg)}" +
+      "b.up,.bl-ch b.up{color:var(--good,#30a46c)}b.down,.bl-ch b.down{color:#e5484d}.bl-subs{display:grid;gap:.5rem;padding:.2rem .65rem .7rem}html.fx .bl-subs{animation:plIn .3s ease-out both}" +
+      ".bl-sub{display:grid;grid-template-columns:1fr 3.4rem;gap:.1rem .5rem;align-items:center;font-size:.82rem}.bl-sl{grid-column:1/-1}.bl-sub input{width:100%;accent-color:var(--accent)}.bl-sub input:disabled{opacity:.55}.bl-sub b{text-align:right;font-variant-numeric:tabular-nums}" +
+      ".bl-act{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}.bl-hist{margin-top:.8rem;border-top:1px solid var(--border);padding-top:.5rem}.bl-hist summary{cursor:pointer;font-weight:600;font-size:.9rem}";
+    document.head.appendChild(css);
+  })();
+  if (typeof document !== "undefined") {
+    document.addEventListener("input", function (e) {
+      var i = e.target && e.target.closest && e.target.closest("[data-bl-key]"); if (!i || !blPremier()) return;
+      var v = +i.value, lab = i.parentNode.querySelector("[data-bl-sv]");
+      if (lab) { lab.textContent = (v > 0 ? "+" : "") + fmt1(v).replace(".", ","); lab.className = v > 0 ? "up" : v < 0 ? "down" : ""; }
+      var root = i.closest("[data-bl-man]"); if (root) blLive(root);
+    });
+    document.addEventListener("click", function (e) {
+      if (!state || !state.player || !e.target || !e.target.closest) return;
+      var t = e.target.closest("[data-bl-toggle],[data-bl-save],[data-bl-last],[data-bl-zero]"); if (!t) return;
+      if (t.hasAttribute("data-bl-toggle")) { var c = t.getAttribute("data-bl-toggle"); blOpenCat[c] = !blOpenCat[c]; render(); return; }
+      if (!blPremier()) return;
+      if (t.hasAttribute("data-bl-save")) { var sc = blApprove(); save(); render(); showSaveStatus(sc ? "Manovra approvata: gli stanziamenti sono stati riproporzionati al tesoretto." : "Manovra approvata. Gli effetti arriveranno alla chiusura dell'anno di bilancio.", false); return; }
+      if (t.hasAttribute("data-bl-last")) { blDraft = Object.assign({}, state.lastYearBudgetAllocations || {}); render(); showSaveStatus("Cursori riportati alla manovra dell'anno scorso: controlla e approva.", false); return; }
+      if (t.hasAttribute("data-bl-zero")) { blDraft = {}; render(); }
+    });
+  }
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
