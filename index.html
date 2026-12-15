@@ -48327,7 +48327,7 @@
     var p = state.player, c = state.career;
     return {
       regime: state.regime ? state.regime.type : null, leftEu: !!state.leftEu, leftNato: !!state.leftNato, war: !!state.worldWarActive,
-      currency: !!state.currencyAbolished, inParl: p ? !!p.inParliament : null, premier: !!(state.cabinet && state.cabinet.premierId === "player"),
+      currency: !!state.currencyAbolished, inParl: (state.phase === "election_result" && state.electionNight && state.electionNight.turn === state.turn && state.electionNight.stage < 2 && fxSnapMore) ? fxSnapMore.inParl : p ? !!p.inParliament : null, premier: !!(state.cabinet && state.cabinet.premierId === "player"),
       minister: p ? !!state.playerMinistry : null, trial: p ? !!p.pendingTrial : null, leader: p ? p.playerIsLeader !== false : null,
       poll: p ? p.sondaggi : null,
       cOffice: c && c.office ? c.office.id + "|" + (c.office.place || "") : null, cDiploma: c ? !!c.diploma : null,
@@ -51120,6 +51120,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "15 dicembre 2026", m: "partito", t: "Notte elettorale in diretta e classifica che si muove", x: "La notte elettorale ora è una diretta: orologio, sezioni scrutinate che salgono, la classifica dei partiti che si riordina tra exit poll e proiezioni con la soglia di sbarramento in vista, e al dato definitivo l'emiciclo della Camera che si riempie seggio per seggio. A ogni nuova settimana la classifica dei sondaggi fa scorrere i partiti al loro nuovo posto e conta i numeri, e il cambio di settimana ha una breve animazione col calendario." },
     { d: "15 dicembre 2026", m: "partito", t: "Dossier più compatto e sondaggi a classifica", x: "Il dossier settimanale torna scuro e occupa molto meno spazio: scelte su righe strette, su due colonne da computer quando sono tante, con le icone di cosa mettono in gioco. I sondaggi nazionali della prima pagina sono ora una tendina che apri e chiudi, con la classifica dei partiti: posizioni, barre, chi sale e chi scende di posizione, e la tua riga sempre in vista. Il grafico dell'andamento resta a un tocco." },
     { d: "14 dicembre 2026", m: "partito", t: "Il dossier settimanale diventa un fascicolo riservato", x: "Il dossier della settimana ha una veste nuova: un fascicolo con la linguetta colorata del tema, il protocollo e il timbro «Riservato», il testo su carta e il quadro della situazione con i tuoi numeri del momento. Le scelte sono schede: ognuna dice cosa mette in gioco (sondaggi, fondi, reputazione, indicatori del Paese), ma non se andrà bene. Quando decidi, la scheda riceve il timbro «Deciso» e l'esito arriva come fascicolo «Archiviato»." },
     { d: "14 dicembre 2026", m: "partito", t: "Il bilancio dello Stato diventa una vera Legge di Bilancio interattiva", x: "In Scheda Paese il bilancio è ora un documento vero: entrate, uscite e saldo; deficit, debito e spread confrontati con i limiti europei; due grafici su dove vanno i soldi e da dove arrivano. Sotto c'è la manovra con il tesoretto annuale, voce per voce. Se sei Presidente del Consiglio la scrivi tu con i cursori (a destra stanzi, a sinistra tagli) e vedi in diretta come cambia il deficit; poi la approvi. Se sei in maggioranza senza guidare il governo, o all'opposizione, la consulti: vedi le intenzioni del governo e il resoconto di com'è andata la manovra dell'anno prima." },
@@ -65861,7 +65862,6 @@
       ".lb-pos{text-align:center;font-weight:800;font-size:.8rem;color:var(--text-dim);font-variant-numeric:tabular-nums}",
       ".lb-main{display:grid;gap:.2rem;min-width:0}.lb-top{display:flex;align-items:center;gap:.4rem;min-width:0}",
       ".lb-bar{display:block;height:5px;border-radius:99px;background:color-mix(in srgb,var(--text-dim) 18%,transparent);overflow:hidden}.lb-bar span{display:block;height:100%;width:var(--lb-w);background:var(--lb-c);border-radius:99px}",
-      "html.fx .lb-bar span{animation:lbGrow .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--lb-i) * 30ms)}@keyframes lbGrow{from{width:0}}",
       ".lb-mv{font-size:.66rem;font-weight:800;padding:0 .25rem;border-radius:5px}.lb-mv.up{color:var(--good);background:var(--good-soft)}.lb-mv.down{color:var(--critical);background:var(--critical-soft)}",
       ".lb-ind{display:flex;justify-content:space-between;font-size:.76rem;color:var(--text-dim);margin-top:.45rem;padding:0 .4rem}",
       ".pc-legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.25rem .5rem;margin-top:.5rem}",
@@ -67467,6 +67467,256 @@
     b.classList.add("dz-go"); if (wrap) wrap.classList.add("dz-busy");
     setTimeout(function () { b.setAttribute("data-dz-go", "1"); b.click(); }, 380);
   }, true);
+
+  // ---------- Animazioni: passaggio di settimana, classifica dei sondaggi che si muove, notte elettorale ----------
+  // Richiesto dall'autore: una transizione breve al cambio di settimana (non blocca i clic), la classifica
+  // dei sondaggi che a ogni nuova settimana fa scorrere i partiti al loro nuovo posto e conta i numeri dal
+  // valore vecchio al nuovo, e una notte elettorale "in diretta": orologio, sezioni scrutinate che salgono,
+  // classifica che si riordina tra exit poll e proiezioni, e al dato definitivo l'emiciclo della Camera
+  // che si riempie seggio per seggio. Con le animazioni spente si vedono subito i valori finali.
+  function anMotion() { return FX_ON && !FX_REDUCED; }
+  function anEase(t) { return 1 - Math.pow(1 - t, 3); }
+  function anCount(el, from, to, dur, fmtFn, delay) {
+    if (!el) return;
+    var t0 = null;
+    el.textContent = fmtFn(from);
+    function step(ts) {
+      if (t0 === null) t0 = ts + (delay || 0);
+      var k = ts < t0 ? 0 : Math.min(1, (ts - t0) / dur);
+      el.textContent = fmtFn(from + (to - from) * anEase(k));
+      if (k < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  // aspetta che le scene FX già in coda (voto in Aula, risultati...) siano chiuse, poi esegue fn
+  function anWhenClear(fn, maxMs) {
+    var t0 = Date.now();
+    (function chk() {
+      var busy = fxPlaying || fxQueue.length || document.querySelector(".fx-scene");
+      if (!busy) { fn(true); return; }
+      if (maxMs && Date.now() - t0 > maxMs) { fn(false); return; }
+      setTimeout(chk, 200);
+    })();
+  }
+  // FLIP: ogni riga parte dal posto che occupava prima (indice oldSlot) e scorre al suo posto nuovo
+  function anFlip(rows, oldSlots, dur) {
+    var rects = rows.map(function (r) { return r.getBoundingClientRect(); });
+    rows.forEach(function (r, i) {
+      var o = oldSlots[i];
+      if (!r.animate) return;
+      if (o === null || o === undefined || o >= rows.length) { r.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: dur, easing: "cubic-bezier(.2,.8,.2,1)", delay: 120 }); return; }
+      var dx = rects[o].left - rects[i].left, dy = rects[o].top - rects[i].top;
+      if (!dx && !dy) return;
+      r.style.zIndex = o > i ? 2 : 1; r.style.position = "relative";
+      var a = r.animate([{ transform: "translate(" + dx + "px," + dy + "px)" }, { transform: "none" }], { duration: dur, easing: "cubic-bezier(.3,.9,.25,1)", delay: 150 });
+      a.onfinish = function () { r.style.zIndex = ""; };
+    });
+  }
+
+  // --- 1. passaggio di settimana ---
+  var wtLast = null, wtTimer = null;
+  function wtShow(from, to) {
+    var old = document.getElementById("wt-ov"); if (old) old.remove();
+    var d = document.createElement("div");
+    d.id = "wt-ov"; d.setAttribute("aria-hidden", "true");
+    var lbl = ""; try { lbl = weekLabel(to); } catch (e) {}
+    d.innerHTML = '<div class="wt-card"><div class="wt-ring"></div><p class="wt-k">Settimana</p><div class="wt-num"><span class="wt-old">' + from + '</span><span class="wt-new">' + to + '</span></div><p class="wt-d">' + lbl + "</p></div>";
+    document.body.appendChild(d);
+    clearTimeout(wtTimer); wtTimer = setTimeout(function () { d.remove(); }, 1300);
+  }
+
+  // --- 2. classifica dei sondaggi ---
+  var lbSnap = null, lbObs = null;
+  function lbCurrent() {
+    var p = state.player; if (!p) return null;
+    var v = { player: p.sondaggi || 0 };
+    activeParties().forEach(function (pt) { v[pt.id] = state.parties[pt.id] || 0; });
+    var order = Object.keys(v).sort(function (a, b) { return v[b] - v[a]; });
+    return { turn: state.turn, vals: v, order: order };
+  }
+  function lbAnimate(sec, snap) {
+    var rows = [].slice.call(sec.querySelectorAll(".lb-row")); if (!rows.length) return;
+    var ids = rows.map(function (r) { return r.getAttribute("data-pc-item"); });
+    var oldIdx = {}; snap.order.forEach(function (id, i) { oldIdx[id] = i; });
+    // posto di ciascuna riga visibile nell'ordine di prima, tra le sole righe visibili
+    var byOld = ids.slice().sort(function (a, b) { return (oldIdx[a] === undefined ? 999 : oldIdx[a]) - (oldIdx[b] === undefined ? 999 : oldIdx[b]); });
+    var slots = ids.map(function (id) { return oldIdx[id] === undefined ? null : byOld.indexOf(id); });
+    anFlip(rows, slots, 900);
+    var cur = lbCurrent(), oldTop = snap.vals[snap.order[0]] || 1, newTop = cur.vals[cur.order[0]] || 1;
+    rows.forEach(function (r, i) {
+      var id = ids[i], a = snap.vals[id], b = cur.vals[id];
+      if (typeof a !== "number" || typeof b !== "number") return;
+      anCount(r.querySelector(".pc-v"), a, b, 1000, function (x) { return fmt1(x) + "%"; }, 150);
+      var bar = r.querySelector(".lb-bar span");
+      if (bar && bar.animate) bar.animate([{ width: Math.max(2, a / oldTop * 100) + "%" }, { width: Math.max(2, b / newTop * 100) + "%" }], { duration: 1000, easing: "cubic-bezier(.2,.8,.2,1)", delay: 150, fill: "backwards" });
+      if (a !== b) r.animate && r.animate([{ backgroundColor: b > a ? "rgba(61,220,151,.16)" : "rgba(255,107,107,.14)" }, { backgroundColor: "transparent" }], { duration: 1400, delay: 900 });
+    });
+  }
+  function lbAfterRender() {
+    var cur = lbCurrent(); if (!cur) { lbSnap = null; return; }
+    if (!lbSnap || cur.turn < lbSnap.turn || cur.turn - lbSnap.turn > 6) { lbSnap = cur; return; }
+    if (cur.turn === lbSnap.turn) return;
+    var snap = lbSnap; lbSnap = cur;
+    var sec = document.querySelector("section.lb.open"); if (!sec || !anMotion()) return;
+    // parte quando la classifica entra davvero nello schermo, non fuori vista
+    if (lbObs) lbObs.disconnect();
+    if (!("IntersectionObserver" in window)) { lbAnimate(sec, snap); return; }
+    lbObs = new IntersectionObserver(function (en) {
+      if (!en.some(function (e) { return e.isIntersecting; })) return;
+      lbObs.disconnect(); lbObs = null;
+      if (document.body.contains(sec)) lbAnimate(sec, snap);
+    }, { threshold: 0.25 });
+    lbObs.observe(sec);
+  }
+
+  // --- 3. notte elettorale ---
+  function enVal(id, val, stage) {
+    var n = state.electionNight || {}, turn = n.turn !== undefined ? n.turn : state.turn;
+    if (stage < 0) return 0;
+    if (stage >= 2) return val;
+    var spread = stage === 0 ? 2 : 0.8;
+    return Math.max(0.2, val + (lawHash(id + "|" + turn + "|" + stage) - 0.5) * spread);
+  }
+  function enRowsAt(stage) {
+    var p = state.player;
+    var rows = activeParties().map(function (pt) { return { id: pt.id, label: pt.short, color: pt.color, val: state.parties[pt.id] || 0 }; });
+    rows.push({ id: "player", label: p.short || p.name, color: p.color, val: p.sondaggi || 0 });
+    rows.forEach(function (r) { r.v = enVal(r.id, r.val, stage); });
+    rows.sort(function (a, b) { return b.v - a.v; });
+    return rows;
+  }
+  var EN_CLOCK = ["23:00", "01:30", "06:00"], EN_SEZ = [0, 38, 100];
+  var enOrigNight = immElectionNightHtml;
+  immElectionNightHtml = function () {
+    try {
+      var n = state.electionNight, st = n.stage, p = state.player;
+      var orig = enOrigNight.apply(this, arguments);
+      var lead = (orig.match(/<p class="lead">([\s\S]*?)<\/p>/) || [])[1] || "";
+      var mood = (orig.match(/<em>([\s\S]*?)<\/em>/) || [])[1] || "";
+      var all = enRowsAt(st), prevAll = enRowsAt(st - 1);
+      var shown = all.filter(function (r, i) { return i < 8 || r.id === "player"; });
+      var prevV = {}; prevAll.forEach(function (r) { prevV[r.id] = r.v; });
+      var prevOrder = prevAll.map(function (r) { return r.id; });
+      var byOld = shown.map(function (r) { return r.id; }).sort(function (a, b) { return prevOrder.indexOf(a) - prevOrder.indexOf(b); });
+      var top = Math.max(all[0].v + (st === 0 ? 1 : 0.4), 5), thr = state.electoralThresholdParty || 3;
+      var spread = st === 0 ? 2 : 0.8;
+      var rowsH = shown.map(function (r, i) {
+        var pos = all.indexOf(r) + 1, lo = Math.max(0, r.v - spread / 2), hi = r.v + spread / 2;
+        var oldSlot = st === 0 ? "" : byOld.indexOf(r.id);
+        return '<div class="en-row' + (r.id === "player" ? " me" : "") + '" data-en-row="' + r.id + '" data-en-old="' + oldSlot + '" data-en-a="' + (prevV[r.id] || 0) + '" data-en-b="' + r.v + '" style="--en-c:' + r.color + '">' +
+          '<span class="en-pos">' + pos + '</span><span class="en-name">' + fxEsc(r.label) + (r.id === "player" ? ' <span class="chip accent">Tu</span>' : "") + "</span>" +
+          '<span class="en-track"><span class="en-band" style="left:' + (lo / top * 100).toFixed(1) + "%;width:" + ((hi - lo) / top * 100).toFixed(1) + '%"></span><span class="en-fill" style="width:' + (r.v / top * 100).toFixed(1) + '%"></span><i class="en-thr" style="left:' + (thr / top * 100).toFixed(1) + '%"></i></span>' +
+          '<span class="en-v">' + fmt1(r.v) + "%</span>" + (st === 0 ? '<span class="en-fork">' + fmt1(lo) + "–" + fmt1(hi) + "</span>" : "") + "</div>";
+      }).join("");
+      return '<section class="election-card en-night en-s' + st + '"><div class="en-top"><span class="en-live">● Diretta</span><span class="en-clock">' + EN_CLOCK[st] + '</span><span class="en-sez">Sezioni scrutinate <b data-en-sez="' + (st === 0 ? 0 : EN_SEZ[st - 1]) + '|' + EN_SEZ[st] + '">' + EN_SEZ[st] + '%</b></span></div>' +
+        '<div class="en-prog"><span style="width:' + EN_SEZ[st] + '%"></span></div>' +
+        '<p class="eyebrow">Notte elettorale</p><h2>' + (st === 0 ? "Gli exit poll" : "Le prime proiezioni") + '</h2><p class="lead">' + lead + "</p>" +
+        '<div class="en-board">' + rowsH + '</div><p class="en-note">' + (st === 0 ? "Forchette degli istituti: il numero è il centro della forchetta." : "Proiezioni sul voto reale: le forchette si stringono.") + ' La linea tratteggiata è la soglia del ' + thr + "%.</p>" +
+        (mood ? '<p class="en-mood"><em>' + mood + "</em></p>" : "") +
+        '<div class="choices"><button type="button" class="choice-btn" id="election-night-next"><span class="clabel">' + (st === 0 ? "Aspetta le prime proiezioni" : "Il dato definitivo") + "</span></button></div></section>";
+    } catch (e) { if (window.console) console.error(e); return enOrigNight.apply(this, arguments); }
+  };
+  var enOrigResult = renderElectionResult;
+  renderElectionResult = function () {
+    var h = enOrigResult.apply(this, arguments);
+    try {
+      var ps = state.parliamentSeats; if (!state.player || !ps || !ps.camera || ps.turn !== state.turn) return h;
+      var entries = buildHemicycleEntries(ps.camera), tot = entries.reduce(function (s, e) { return s + e.seats; }, 0); if (!tot) return h;
+      var mine = ps.camera.player || 0, maj = Math.floor(tot / 2) + 1;
+      var top = entries.slice().sort(function (a, b) { return b.seats - a.seats; }).slice(0, 4);
+      var block = '<div class="en-final"><div class="en-top"><span class="en-live done">✓ Scrutinio completato</span><span class="en-clock">06:00</span><span class="en-sez">Sezioni scrutinate <b data-en-sez="38|100">100%</b></span></div>' +
+        '<div class="en-prog"><span style="width:100%"></span></div><p class="eyebrow" style="margin-top:.6rem">La nuova Camera</p>' +
+        '<div class="en-hemi">' + renderHemicycleSvg(entries) + "</div>" +
+        '<div class="en-hemi-l"><span class="en-me">Tu: <b data-en-seats="' + mine + '">' + mine + "</b> seggi</span>" + top.filter(function (e) { return e.id !== "player"; }).map(function (e) { return '<span><i style="background:' + e.color + '"></i>' + fxEsc(e.id === "player" ? (state.player.short || e.label) : e.label) + " <b>" + e.seats + "</b></span>"; }).join("") + '<span class="en-maj">Maggioranza: ' + maj + "</span></div></div>";
+      return h.replace(/(<div class="election-card [^"]*">)/, "$1" + block);
+    } catch (e) { if (window.console) console.error(e); return h; }
+  };
+  function enAfterRender() {
+    if (state.phase !== "election_result" || !anMotion()) return;
+    var root = document.querySelector(".en-night, .en-final"); if (!root || root.getAttribute("data-en-done")) return;
+    root.setAttribute("data-en-done", "1");
+    var sez = root.querySelector("[data-en-sez]");
+    if (sez) { var ab = sez.getAttribute("data-en-sez").split("|"); anCount(sez, +ab[0], +ab[1], 1800, function (x) { return Math.round(x) + "%"; }); var pr = root.querySelector(".en-prog span"); if (pr && pr.animate) pr.animate([{ width: ab[0] + "%" }, { width: ab[1] + "%" }], { duration: 1800, easing: "cubic-bezier(.2,.8,.2,1)" }); }
+    var rows = [].slice.call(root.querySelectorAll(".en-row"));
+    if (rows.length) {
+      var slots = rows.map(function (r) { var o = r.getAttribute("data-en-old"); return o === "" ? null : +o; });
+      if (slots.some(function (s) { return s !== null; })) anFlip(rows, slots, 1100);
+      rows.forEach(function (r, i) {
+        var a = +r.getAttribute("data-en-a"), b = +r.getAttribute("data-en-b");
+        anCount(r.querySelector(".en-v"), a, b, 1600, function (x) { return fmt1(x) + "%"; }, 100 + i * 40);
+        var f = r.querySelector(".en-fill"), bd = r.querySelector(".en-band");
+        if (f && f.animate) f.animate([{ transform: "scaleX(" + (b ? Math.min(1, a / b) : 0) + ")" }, { transform: "scaleX(1)" }], { duration: 1600, easing: "cubic-bezier(.2,.8,.2,1)", delay: 100 + i * 40, fill: "backwards" });
+        if (bd && bd.animate) bd.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 900 + i * 40, fill: "backwards" });
+      });
+    }
+    var dots = root.querySelectorAll(".en-hemi circle");
+    if (dots.length) {
+      var D = 2600, n = dots.length, hemi = root.querySelector(".en-hemi");
+      [].forEach.call(dots, function (c, i) { c.style.animationDelay = (300 + i / n * D).toFixed(0) + "ms"; });
+      hemi.classList.add("wait");
+      var sc = root.querySelector("[data-en-seats]"); if (sc) sc.textContent = "0";
+      // parte quando il riepilogo "I risultati" è stato chiuso, non sotto di esso
+      setTimeout(function () { anWhenClear(function () {
+        hemi.classList.remove("wait"); hemi.classList.add("go");
+        if (sc) anCount(sc, 0, +sc.getAttribute("data-en-seats"), D, function (x) { return Math.round(x); }, 300);
+        try { hemi.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {}
+      }, 60000); }, 80);
+    }
+  }
+
+  var anOrigRender = render;
+  render = function () {
+    var r = anOrigRender.apply(this, arguments);
+    try {
+      var t = state.turn;
+      if (wtLast !== null && t > wtLast && t - wtLast <= 4 && state.phase !== "setup" && state.phase !== "election_result" && anMotion()) {
+        var wf = wtLast;
+        setTimeout(function () { anWhenClear(function (ok) { if (ok && state.turn === t && state.phase !== "election_result") wtShow(wf, t); }, 8000); }, 80);
+      }
+      wtLast = t;
+      lbAfterRender();
+      enAfterRender();
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+
+  (function () {
+    var css = document.createElement("style");
+    css.textContent =
+      // passaggio di settimana
+      "#wt-ov{position:fixed;inset:0;z-index:9000;display:grid;place-items:center;pointer-events:none;background:radial-gradient(circle at 50% 45%,rgba(5,6,11,.35),transparent 60%);animation:wtBg 1.25s ease both}" +
+      "@keyframes wtBg{0%{opacity:0}15%{opacity:1}75%{opacity:1}100%{opacity:0}}" +
+      ".wt-card{position:relative;min-width:180px;padding:1rem 1.6rem 1.1rem;text-align:center;border-radius:18px;background:var(--panel-solid);border:1px solid var(--border-strong);box-shadow:0 20px 60px rgba(0,0,0,.45);animation:wtCard 1.25s cubic-bezier(.2,.9,.25,1) both}" +
+      "@keyframes wtCard{0%{opacity:0;transform:translateY(14px) scale(.92)}18%{opacity:1;transform:none}78%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-10px) scale(.97)}}" +
+      ".wt-ring{position:absolute;inset:-1px;border-radius:18px;border:2px solid transparent;background:var(--accent-grad) border-box;-webkit-mask:linear-gradient(#000 0 0) padding-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.8}" +
+      ".wt-k{margin:0;font-size:.68rem;letter-spacing:.18em;text-transform:uppercase;color:var(--text-dim);font-weight:700}" +
+      ".wt-num{position:relative;height:3.4rem;overflow:hidden;font-size:3rem;font-weight:800;line-height:3.4rem;font-variant-numeric:tabular-nums}" +
+      ".wt-num span{position:absolute;left:0;right:0}.wt-old{animation:wtOut .45s .25s cubic-bezier(.5,0,.75,0) both}.wt-new{animation:wtIn .5s .5s cubic-bezier(.2,1.2,.4,1) both;background:var(--accent-grad);-webkit-background-clip:text;background-clip:text;color:transparent}" +
+      "@keyframes wtOut{to{transform:translateY(-110%);opacity:0}}@keyframes wtIn{from{transform:translateY(110%);opacity:0}}" +
+      ".wt-d{margin:.1rem 0 0;font-size:.78rem;color:var(--text-dim)}" +
+      // notte elettorale
+      ".en-top{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;font-size:.78rem;color:var(--text-dim)}" +
+      ".en-live{color:#ff5a5f;font-weight:800;letter-spacing:.1em;text-transform:uppercase;font-size:.7rem}.en-live.done{color:var(--good)}" +
+      "html.fx .en-live:not(.done){animation:enBlink 1.2s steps(2,start) infinite}@keyframes enBlink{to{visibility:hidden}}" +
+      ".en-clock{font-family:var(--font-mono,monospace);font-weight:700;color:var(--text);font-size:.95rem}.en-sez{margin-left:auto}.en-sez b{color:var(--text);font-variant-numeric:tabular-nums}" +
+      ".en-prog{height:4px;border-radius:99px;background:var(--panel-2);overflow:hidden;margin:.4rem 0 .6rem}.en-prog span{display:block;height:100%;background:var(--accent-grad)}" +
+      ".en-board{display:grid;gap:.3rem;margin:.6rem 0}" +
+      ".en-row{display:grid;grid-template-columns:1.4rem minmax(4.5rem,8rem) 1fr 3.6rem;align-items:center;gap:.5rem;padding:.3rem .45rem;border-radius:9px;background:var(--panel-2);font-size:.84rem}" +
+      ".en-s0 .en-row{grid-template-columns:1.4rem minmax(4.5rem,8rem) 1fr 3.6rem}.en-fork{grid-column:3;grid-row:2;font-size:.68rem;color:var(--text-dim);margin-top:-.15rem}" +
+      ".en-row.me{outline:1px solid color-mix(in srgb,var(--accent) 60%,transparent);background:color-mix(in srgb,var(--accent) 12%,var(--panel-2))}" +
+      ".en-pos{font-weight:800;color:var(--text-dim);text-align:center;font-variant-numeric:tabular-nums}.en-name{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".en-track{position:relative;height:10px;border-radius:99px;background:color-mix(in srgb,var(--text-dim) 15%,transparent)}" +
+      ".en-fill{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--en-c);transform-origin:left center}" +
+      ".en-band{position:absolute;top:-3px;bottom:-3px;border-radius:99px;background:color-mix(in srgb,var(--en-c) 35%,transparent);border:1px solid color-mix(in srgb,var(--en-c) 70%,transparent)}" +
+      ".en-thr{position:absolute;top:-4px;bottom:-4px;width:0;border-left:1px dashed var(--warning)}" +
+      ".en-v{text-align:right;font-weight:800;font-variant-numeric:tabular-nums}.en-note{font-size:.74rem;color:var(--text-dim);margin:.2rem 0}.en-mood{margin:.5rem 0}" +
+      ".en-final{margin-bottom:.8rem}.en-hemi{position:relative;max-width:420px;margin:0 auto}.en-hemi svg{width:100%;height:auto;display:block}" +
+      ".en-hemi .hemi-info,.en-hemi .hemi-bar,.en-hemi .hemi-bar-l,.en-hemi .hemi-arc,.en-hemi .ci-hint,.en-hemi p{display:none!important}.en-me{color:var(--accent);font-weight:700}.en-me b{color:var(--text);font-size:1rem;font-variant-numeric:tabular-nums}" +
+      ".en-hemi.wait circle{opacity:0}.en-hemi.go circle{animation:enSeat .32s cubic-bezier(.2,1.5,.4,1) both;transform-box:fill-box;transform-origin:center}@keyframes enSeat{from{opacity:0;transform:scale(0)}}" +
+      ".en-hemi-l{display:flex;flex-wrap:wrap;justify-content:center;gap:.3rem .8rem;font-size:.76rem;color:var(--text-dim);margin-top:.35rem}.en-hemi-l i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:.3rem}.en-hemi-l b{color:var(--text)}.en-maj{color:var(--warning)}" +
+      "@media (max-width:480px){.en-row,.en-s0 .en-row{grid-template-columns:1.2rem 4.2rem 1fr 3.2rem;gap:.4rem;font-size:.78rem}}";
+    document.head.appendChild(css);
+  })();
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
   // Richiesto da un giocatore: da Presidente della Repubblica si è troppo chiusi in poche azioni. Ora il
