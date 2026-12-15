@@ -51120,6 +51120,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "15 dicembre 2026", m: "partito", t: "Dossier più compatto e sondaggi a classifica", x: "Il dossier settimanale torna scuro e occupa molto meno spazio: scelte su righe strette, su due colonne da computer quando sono tante, con le icone di cosa mettono in gioco. I sondaggi nazionali della prima pagina sono ora una tendina che apri e chiudi, con la classifica dei partiti: medaglie, barre, chi sale e chi scende di posizione, e la tua riga sempre in vista. Il grafico dell'andamento resta a un tocco." },
     { d: "14 dicembre 2026", m: "partito", t: "Il dossier settimanale diventa un fascicolo riservato", x: "Il dossier della settimana ha una veste nuova: un fascicolo con la linguetta colorata del tema, il protocollo e il timbro «Riservato», il testo su carta e il quadro della situazione con i tuoi numeri del momento. Le scelte sono schede: ognuna dice cosa mette in gioco (sondaggi, fondi, reputazione, indicatori del Paese), ma non se andrà bene. Quando decidi, la scheda riceve il timbro «Deciso» e l'esito arriva come fascicolo «Archiviato»." },
     { d: "14 dicembre 2026", m: "partito", t: "Il bilancio dello Stato diventa una vera Legge di Bilancio interattiva", x: "In Scheda Paese il bilancio è ora un documento vero: entrate, uscite e saldo; deficit, debito e spread confrontati con i limiti europei; due grafici su dove vanno i soldi e da dove arrivano. Sotto c'è la manovra con il tesoretto annuale, voce per voce. Se sei Presidente del Consiglio la scrivi tu con i cursori (a destra stanzi, a sinistra tagli) e vedi in diretta come cambia il deficit; poi la approvi. Se sei in maggioranza senza guidare il governo, o all'opposizione, la consulti: vedi le intenzioni del governo e il resoconto di com'è andata la manovra dell'anno prima." },
     { d: "14 dicembre 2026", m: "partito", t: "Sondaggi tematici sui giornali", x: "Ogni giornale dell'edicola ha ora una pagina Sondaggi, e a volte un sondaggio finisce in prima pagina. Le domande cambiano con quello che succede: fiducia nei leader (te compreso), i problemi più sentiti dagli italiani, il giudizio sul governo, la legge appena approvata, il voto in un paese straniero, le guerre in corso, la direzione del Paese e, vicino alle elezioni, le intenzioni di voto per coalizione. Ogni testata ha il suo istituto, con numeri leggermente diversi e un titolo che segue la linea del giornale." },
@@ -65567,6 +65568,8 @@
 
   var pcRange = "52", pcFocus = null, pcLastArg = null, pcSeries = null;
   try { var _r = localStorage.getItem("politisit_pc_range"); if (_r) pcRange = _r; } catch (e) {}
+  var pcOpen = true, pcShowChart = false, pcAll = false, PC_TOP = 10;
+  try { pcOpen = localStorage.getItem("politisit_pc_open") !== "0"; pcShowChart = localStorage.getItem("politisit_pc_chart") === "1"; } catch (e) {}
   function pcName(id) { if (id === "player") return state.player.short || state.player.name; var pt = partyById(id); return pt ? pt.short : id; }
   function pcColor(id) { if (id === "player") return state.player.color; var pt = partyById(id); return pt ? pt.color : "#999"; }
   function pcChartHtml() {
@@ -65621,15 +65624,35 @@
     var rows = [{ id: "player", v: p.sondaggi }].concat(activeParties().map(function (pt) { return { id: pt.id, v: state.parties[pt.id] || 0 }; }))
       .sort(function (a, b) { return b.v - a.v; });
     var ranges = [["12", "3 mesi"], ["52", "1 anno"], ["all", "Tutto"]];
-    var html = '<section aria-label="Sondaggi nazionali"><p class="eyebrow">Sondaggi nazionali</p><div class="pc-card">' +
-      '<div class="pc-ranges">' + ranges.map(function (r) { return '<button type="button" class="pc-range' + (pcRange === r[0] ? " on" : "") + '" data-pc-range="' + r[0] + '">' + r[1] + "</button>"; }).join("") + "</div>" +
-      pcChartHtml() + '<div class="pc-legend">' + rows.map(function (r) {
-        var b = before(r.id), d = b === null ? 0 : r.v - b;
-        var dl = b === null || Math.abs(d) < 0.05 ? '<span class="pc-d flat">=</span>' : '<span class="pc-d ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "▲" : "▼") + Math.abs(d).toFixed(1) + "</span>";
-        return '<button type="button" class="pc-item' + (r.id === "player" ? " me" : "") + (pcFocus === r.id ? " on" : "") + '" data-pc-item="' + r.id + '"><span class="swatch" style="background:' + pcColor(r.id) + '"></span>' +
-          '<span class="pc-n">' + pcName(r.id) + (r.id === "player" ? ' <span class="chip accent">Tu</span>' : "") + '</span><span class="pc-v">' + fmt1(r.v) + "%</span>" + dl + "</button>";
-      }).join("") + '<div class="pc-item ind"><span class="pc-n">Indecisi / astensione</span><span class="pc-v">' + fmt1(state.indecisi) + "%</span></div></div></div>" +
-      renderConsensusTraction(p) + "</section>";
+    // classifica: posizione di oggi e di prima, per mostrare chi sale e chi scende
+    var prevRank = {}, withPrev = rows.map(function (r) { var b = before(r.id); return { id: r.id, v: b === null ? r.v : b }; }).sort(function (x, y) { return y.v - x.v; });
+    withPrev.forEach(function (r, i) { prevRank[r.id] = i + 1; });
+    var top = rows.length ? rows[0].v : 1, myPos = 0;
+    rows.forEach(function (r, i) { if (r.id === "player") myPos = i + 1; });
+    var me = rows[myPos - 1] || { v: p.sondaggi || 0 }, leader = rows[0];
+    var summ = '<span class="lb-sum"><b>' + myPos + "°</b> " + fxEsc(pcName("player")) + " " + fmt1(me.v) + "%" +
+      (leader && leader.id !== "player" ? ' <span class="lb-sep">·</span> in testa ' + fxEsc(pcName(leader.id)) + " " + fmt1(leader.v) + "%" : ' <span class="lb-sep">·</span> sei primo/a') + "</span>";
+    var shown = rows.map(function (r, i) { return [r, i]; }).filter(function (x) { return pcAll || x[1] < PC_TOP || x[0].id === "player"; });
+    var list = shown.map(function (x) {
+      var r = x[0], i = x[1];
+      var pos = i + 1, b = before(r.id), d = b === null ? 0 : r.v - b, mv = (prevRank[r.id] || pos) - pos;
+      var dl = b === null || Math.abs(d) < 0.05 ? '<span class="pc-d flat">=</span>' : '<span class="pc-d ' + (d > 0 ? "up" : "down") + '">' + (d > 0 ? "▲" : "▼") + Math.abs(d).toFixed(1) + "</span>";
+      var mvh = mv ? '<span class="lb-mv ' + (mv > 0 ? "up" : "down") + '" title="' + (mv > 0 ? "Sale di " : "Scende di ") + Math.abs(mv) + (Math.abs(mv) === 1 ? " posizione" : " posizioni") + '">' + (mv > 0 ? "↑" : "↓") + Math.abs(mv) + "</span>" : "";
+      var medal = pos <= 3 ? ["🥇", "🥈", "🥉"][pos - 1] : pos;
+      return '<button type="button" class="lb-row pc-item' + (r.id === "player" ? " me" : "") + (pcFocus === r.id ? " on" : "") + '" data-pc-item="' + r.id + '" style="--lb-c:' + pcColor(r.id) + ";--lb-w:" + Math.max(2, r.v / (top || 1) * 100).toFixed(1) + '%;--lb-i:' + i + '">' +
+        '<span class="lb-pos">' + medal + '</span><span class="lb-main"><span class="lb-top"><span class="pc-n">' + pcName(r.id) + (r.id === "player" ? ' <span class="chip accent">Tu</span>' : "") + "</span>" + mvh +
+        '<span class="pc-v">' + fmt1(r.v) + "%</span>" + dl + '</span><span class="lb-bar"><span></span></span></span></button>';
+    }).join("");
+    var html = '<section aria-label="Sondaggi nazionali" class="lb' + (pcOpen ? " open" : "") + '">' +
+      '<button type="button" class="lb-head" data-pc-toggle aria-expanded="' + pcOpen + '"><span class="eyebrow" style="margin:0">📊 Sondaggi nazionali</span>' + summ + '<span class="lb-chev" aria-hidden="true">▾</span></button>';
+    if (pcOpen) {
+      html += '<div class="pc-card lb-body"><div class="lb-tools"><button type="button" class="pc-range' + (pcShowChart ? " on" : "") + '" data-pc-chart>📈 Andamento</button>' +
+        (pcShowChart ? '<span class="pc-ranges">' + ranges.map(function (r) { return '<button type="button" class="pc-range' + (pcRange === r[0] ? " on" : "") + '" data-pc-range="' + r[0] + '">' + r[1] + "</button>"; }).join("") + "</span>" : "") + "</div>" +
+        (pcShowChart ? pcChartHtml() : "") + '<div class="lb-list" style="--lb-rows:' + Math.ceil(shown.length / 2) + '">' + list + "</div>" +
+        (rows.length > PC_TOP ? '<button type="button" class="pc-range lb-more" data-pc-all>' + (pcAll ? "Mostra solo i primi " + PC_TOP : "Mostra tutti i partiti (" + rows.length + ")") + "</button>" : "") + '<div class="lb-ind"><span>Indecisi / astensione</span><b>' + fmt1(state.indecisi) + "%</b></div></div>" +
+        renderConsensusTraction(p);
+    }
+    html += "</section>";
     return html;
   };
   function pcApplyFocus(root) {
@@ -65639,9 +65662,15 @@
     root.querySelectorAll("[data-pc-item]").forEach(function (el) { el.classList.toggle("on", el.getAttribute("data-pc-item") === pcFocus); });
   }
   document.addEventListener("click", function (ev) {
-    var rb = ev.target.closest && ev.target.closest("[data-pc-range]");
+    var tg = ev.target.closest && ev.target.closest("[data-pc-toggle],[data-pc-chart],[data-pc-all]");
+    if (tg) {
+      if (tg.hasAttribute("data-pc-all")) pcAll = !pcAll;
+      else if (tg.hasAttribute("data-pc-toggle")) { pcOpen = !pcOpen; try { localStorage.setItem("politisit_pc_open", pcOpen ? "1" : "0"); } catch (e) {} }
+      else { pcShowChart = !pcShowChart; try { localStorage.setItem("politisit_pc_chart", pcShowChart ? "1" : "0"); } catch (e) {} }
+    }
+    var rb = tg || (ev.target.closest && ev.target.closest("[data-pc-range]"));
     if (rb) {
-      pcRange = rb.getAttribute("data-pc-range"); try { localStorage.setItem("politisit_pc_range", pcRange); } catch (e) {}
+      if (!tg) { pcRange = rb.getAttribute("data-pc-range"); try { localStorage.setItem("politisit_pc_range", pcRange); } catch (e) {} }
       var sec = rb.closest('section[aria-label="Sondaggi nazionali"]');
       if (sec) { var tmp = document.createElement("div"); tmp.innerHTML = renderPollGrid(pcLastArg); sec.replaceWith(tmp.firstChild); var ns = document.querySelector('section[aria-label="Sondaggi nazionali"]'); if (ns) pcApplyFocus(ns); }
       return;
@@ -65820,6 +65849,21 @@
       ".pc-hit{fill:transparent}",
       ".pc-tip{position:absolute;top:4px;width:150px;background:var(--panel-solid);border:1px solid var(--border-strong);border-radius:10px;padding:.4rem .5rem;font-size:.72rem;pointer-events:none;box-shadow:var(--shadow);z-index:3}",
       ".pc-tip div{display:flex;align-items:center;gap:.3rem}.pc-tip b{margin-left:auto}",
+      ".lb-head{display:flex;align-items:center;gap:.6rem;width:100%;font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:.55rem .8rem;cursor:pointer;text-align:left}",
+      ".lb-head:hover{border-color:var(--border-strong)}.lb.open .lb-head{border-radius:12px 12px 0 0;border-bottom-color:transparent}",
+      ".lb-sum{flex:1;min-width:0;font-size:.8rem;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}.lb-sum b{color:var(--text)}.lb-sep{opacity:.5}",
+      ".lb-chev{transition:transform .2s;color:var(--text-dim)}.lb.open .lb-chev{transform:rotate(180deg)}",
+      ".lb .lb-body{margin:0;border-top-left-radius:0;border-top-right-radius:0}",
+      ".lb-tools{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;margin-bottom:.4rem}.lb-tools .pc-ranges{display:inline-flex;gap:.3rem;margin:0}",
+      ".lb-list{display:grid;gap:.2rem}@media (min-width:900px){.lb-list{grid-template-columns:1fr 1fr;grid-template-rows:repeat(var(--lb-rows),auto);grid-auto-flow:column;column-gap:.8rem}}.lb-more{margin-top:.4rem}",
+      ".lb-row{display:grid!important;grid-template-columns:1.8rem minmax(0,1fr);align-items:center;gap:.45rem;width:100%;padding:.3rem .4rem!important}",
+      ".lb-row.me{background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}",
+      ".lb-pos{text-align:center;font-weight:800;font-size:.8rem;color:var(--text-dim);font-variant-numeric:tabular-nums}",
+      ".lb-main{display:grid;gap:.2rem;min-width:0}.lb-top{display:flex;align-items:center;gap:.4rem;min-width:0}",
+      ".lb-bar{display:block;height:5px;border-radius:99px;background:color-mix(in srgb,var(--text-dim) 18%,transparent);overflow:hidden}.lb-bar span{display:block;height:100%;width:var(--lb-w);background:var(--lb-c);border-radius:99px}",
+      "html.fx .lb-bar span{animation:lbGrow .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--lb-i) * 30ms)}@keyframes lbGrow{from{width:0}}",
+      ".lb-mv{font-size:.66rem;font-weight:800;padding:0 .25rem;border-radius:5px}.lb-mv.up{color:var(--good);background:var(--good-soft)}.lb-mv.down{color:var(--critical);background:var(--critical-soft)}",
+      ".lb-ind{display:flex;justify-content:space-between;font-size:.76rem;color:var(--text-dim);margin-top:.45rem;padding:0 .4rem}",
       ".pc-legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.25rem .5rem;margin-top:.5rem}",
       ".pc-item{display:flex;align-items:center;gap:.35rem;font:inherit;font-size:.8rem;color:var(--text);background:transparent;border:1px solid transparent;border-radius:8px;padding:.2rem .35rem;cursor:pointer;text-align:left}",
       ".pc-item.on{border-color:var(--accent);background:var(--accent-soft)}.pc-item.me .pc-n{font-weight:700}",
@@ -67342,30 +67386,31 @@
   function dzProt(d) { var y = ""; try { y = new Date(gameStartDate().getTime() + (state.turn - 1 + (state.calendarOffset || 0)) * 7 * 86400000).getFullYear(); } catch (e) {} return "Prot. " + y + "/" + String((state.turn * 37 + (edHash ? edHash(String(d.title || "")) % 97 : 0)) % 10000).padStart(4, "0"); }
   function dzSituation() {
     var p = state.player; if (!p || state.career) return "";
-    var items = [["Sondaggi", fmt1(p.sondaggi || 0).replace(".", ",") + "%"], ["Reputazione", Math.round(p.reputazione || 0)], ["Visibilità", Math.round(p.visibilita || 0)]];
-    if (typeof state.consensoGoverno === "number" && state.govEntity) items.push(["Fiducia nel governo", Math.round(state.consensoGoverno) + "%"]);
-    try { var w = weeksToNationalElection(); if (w > 0 && w <= 30) items.push(["Al voto", w + " sett."]); } catch (e) {}
-    return '<div class="dz-sit">' + items.map(function (x) { return "<span><small>" + x[0] + "</small><b>" + x[1] + "</b></span>"; }).join("") + "</div>";
+    var items = [["📊", "Sondaggi", fmt1(p.sondaggi || 0).replace(".", ",") + "%"], ["🎖", "Reputazione", Math.round(p.reputazione || 0)], ["📣", "Visibilità", Math.round(p.visibilita || 0)]];
+    if (typeof state.consensoGoverno === "number" && state.govEntity) items.push(["🏛", "Fiducia nel governo", Math.round(state.consensoGoverno) + "%"]);
+    try { var w = weeksToNationalElection(); if (w > 0 && w <= 30) items.push(["🗳", "Al voto", w + " sett."]); } catch (e) {}
+    return '<div class="dz-sit">' + items.map(function (x) { return '<span title="' + x[1] + '">' + x[0] + " <small>" + x[1] + "</small> <b>" + x[2] + "</b></span>"; }).join("") + "</div>";
   }
   var dzOrigCard = renderDossierCard;
   renderDossierCard = function (dossier) {
     try {
       if (!dossier || !state.player || isPR()) return dzOrigCard.apply(this, arguments);
       var cc = dzCat(dossier), isIdeo = dossier.eyebrow && dossier.eyebrow.indexOf("Linea di Partito") === 0;
-      var eyebrow = dossier.eyebrow || (dossier.localDynamic ? "Situazione della settimana — generata in base alla tua storia" : "Dossier della settimana");
+      var eyebrow = dossier.eyebrow || (dossier.localDynamic ? "Situazione della settimana" : "Dossier della settimana");
       var h = '<section id="weekly-card-anchor" aria-label="Dossier della settimana" class="dz" style="--dz-c:' + cc[1] + '">' +
-        '<div class="dz-tab"><span>' + cc[2] + " " + dossier.cat + '</span><span class="dz-wk">Settimana ' + state.turn + " · " + weekLabel(state.turn) + "</span></div>" +
-        '<div class="dossier dz-paper"><div class="dz-head"><span class="dz-prot">' + dzProt(dossier) + '</span><span class="dz-stamp">Riservato</span></div>' +
-        '<p class="dz-eye">' + eyebrow + "</p>" + (isIdeo ? '<span class="chip accent" style="margin-right:0.4rem">🏛 Linea di Partito</span>' : "") +
+        '<div class="dossier dz-card"><div class="dz-head"><span class="dz-cat">' + cc[2] + " " + dossier.cat + '</span><span class="dz-eye">' + eyebrow + "</span>" +
+        (isIdeo ? '<span class="dz-tag">🏛 Linea di Partito</span>' : "") + '<span class="dz-wk">Sett. ' + state.turn + '</span><span class="dz-stamp" title="' + dzProt(dossier) + '">Riservato</span></div>' +
         '<h2 class="dz-title">' + dossier.title + '</h2><p class="brief dz-brief">' + dossier.brief + "</p>";
-      if (dossier.progressPct !== undefined) h += '<div class="gauge" style="margin:0.6rem 0 1rem"><span style="width:' + clamp(dossier.progressPct, 0, 100) + '%;background:var(--dz-c)"></span></div>';
+      if (dossier.progressPct !== undefined) h += '<div class="gauge dz-gauge"><span style="width:' + clamp(dossier.progressPct, 0, 100) + '%;background:var(--dz-c)"></span></div>';
       h += dzSituation();
       if (dossier.choices && dossier.choices.length) {
-        h += '<p class="dz-q">Cosa decidi?</p><div class="choices dz-choices">';
+        h += '<div class="choices dz-choices' + (dossier.choices.length > 3 ? " dz-many" : "") + '">';
         dossier.choices.forEach(function (c, i) {
           var st = dzStakes(c);
-          h += '<button class="choice-btn dz-ch" data-choice="' + i + '" style="--dz-i:' + i + '"><span class="dz-n">' + String.fromCharCode(65 + i) + '</span><span class="dz-cb"><span class="clabel">' + c.label + "</span>" + (c.hint ? '<span class="chint">' + c.hint + "</span>" : "") +
-            (st.length ? '<span class="dz-st">In gioco: ' + st.join(" · ") + "</span>" : "") + '</span><span class="dz-ok">Deciso</span></button>';
+          var ico = st.map(function (x) { var k = x.indexOf(" "); return '<i title="' + x.slice(k + 1) + '">' + x.slice(0, k) + "</i>"; }).join("");
+          h += '<button class="choice-btn dz-ch" data-choice="' + i + '" style="--dz-i:' + i + '"' + (st.length ? ' aria-description="In gioco: ' + st.map(function (x) { return x.slice(x.indexOf(" ") + 1); }).join(", ") + '"' : "") + '>' +
+            '<span class="dz-n">' + String.fromCharCode(65 + i) + '</span><span class="dz-cb"><span class="clabel">' + c.label + "</span>" +
+            (c.hint ? '<span class="chint">' + c.hint + "</span>" : "") + "</span>" + (ico ? '<span class="dz-st">' + ico + "</span>" : "") + '<span class="dz-ok">✓ Deciso</span></button>';
         });
         h += "</div>";
       }
@@ -67377,31 +67422,38 @@
     var h = dzOrigResult.apply(this, arguments);
     try {
       if (!state.player || isPR()) return h;
-      return h.replace('<div class="dossier result-panel">', '<div class="dossier result-panel dz-paper dz-res"><div class="dz-head"><span class="dz-prot">Esito · settimana ' + state.turn + '</span><span class="dz-stamp dz-arch">Archiviato</span></div>')
+      return h.replace('<div class="dossier result-panel">', '<div class="dossier result-panel dz-card dz-res"><div class="dz-head"><span class="dz-cat">📁 Esito</span><span class="dz-eye">Settimana ' + state.turn + '</span><span class="dz-stamp dz-arch">Archiviato</span></div>')
         .replace('aria-label="Esito della decisione"', 'aria-label="Esito della decisione" class="dz"');
     } catch (e) { return h; }
   };
   (function () {
     var css = document.createElement("style");
     css.textContent =
-      ".dz{--dz-paper:#f6f1e4;--dz-ink:#1f1d1a;--dz-mut:#6b655b;--dz-line:rgba(60,50,30,.18);margin-top:.4rem}" +
-      "@media (prefers-color-scheme:dark){.dz{--dz-paper:#efe7d3}}" +
-      ".dz-tab{display:flex;justify-content:space-between;align-items:flex-end;gap:.5rem;flex-wrap:wrap}.dz-tab>span:first-child{background:var(--dz-c);color:#fff;font-weight:700;font-size:.8rem;letter-spacing:.03em;padding:.35rem .8rem .3rem;border-radius:10px 10px 0 0;box-shadow:0 -1px 0 rgba(255,255,255,.2) inset}.dz-wk{font-size:.75rem;color:var(--muted);padding-bottom:.25rem}" +
-      ".dz-paper .fx-ribbon{display:none!important}.dz-paper .gauge{background:rgba(0,0,0,.12)}" +
-      ".dz-paper{position:relative;background:var(--dz-paper)!important;color:var(--dz-ink);border:0!important;border-top:4px solid var(--dz-c)!important;border-radius:0 12px 12px 12px!important;box-shadow:0 10px 30px rgba(0,0,0,.28),0 1px 0 rgba(255,255,255,.4) inset;background-image:repeating-linear-gradient(180deg,transparent 0 27px,var(--dz-line) 27px 28px)!important;overflow:hidden}" +
-      ".dz-paper .ci-hint,.dz-paper .chint{color:var(--dz-mut)!important}.dz-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.3rem}.dz-prot{font-family:'Courier New',monospace;font-size:.75rem;color:var(--dz-mut);letter-spacing:.04em}" +
-      ".dz-stamp{font-family:'Courier New',monospace;font-weight:800;text-transform:uppercase;letter-spacing:.12em;font-size:.78rem;color:#b3261e;border:2px solid #b3261e;border-radius:4px;padding:.1rem .45rem;transform:rotate(-6deg);opacity:.85}.dz-arch{color:#1f6f43;border-color:#1f6f43}" +
-      "html.fx .dz-stamp{animation:dzStamp .55s cubic-bezier(.2,1.4,.4,1) .15s both}@keyframes dzStamp{from{opacity:0;transform:rotate(-6deg) scale(2.2)}}" +
-      ".dz-eye{margin:.1rem 0 .25rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--dz-c);font-weight:700;filter:brightness(.8)}.dz-title{font-family:Georgia,'Times New Roman',serif;font-size:1.45rem;line-height:1.2;margin:.15rem 0 .5rem;color:var(--dz-ink)}" +
-      ".dz-brief{font-family:Georgia,'Times New Roman',serif;font-size:1rem;line-height:1.55;color:var(--dz-ink)!important}" +
-      ".dz-sit{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0 .3rem}.dz-sit span{display:grid;border:1px dashed var(--dz-line);border-radius:8px;padding:.2rem .5rem;background:rgba(255,255,255,.35)}.dz-sit small{font-size:.65rem;color:var(--dz-mut);text-transform:uppercase;letter-spacing:.05em}.dz-sit b{font-size:.9rem}" +
-      ".dz-q{margin:.7rem 0 .35rem;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.1em;color:var(--dz-mut)}.dz-choices{display:grid;gap:.5rem}" +
-      ".dz-ch{position:relative;display:grid!important;grid-template-columns:2rem 1fr;gap:.6rem;align-items:start;text-align:left;background:#fffdf7!important;color:var(--dz-ink)!important;border:1px solid var(--dz-line)!important;border-left:4px solid var(--dz-c)!important;border-radius:10px!important;padding:.65rem .75rem!important;box-shadow:0 2px 0 var(--dz-line);transition:transform .18s,box-shadow .18s}" +
-      ".dz-ch:hover{transform:translateY(-2px) rotate(-.3deg);box-shadow:0 8px 18px rgba(0,0,0,.18)}.dz-ch .clabel{color:var(--dz-ink)!important;font-weight:700}.dz-n{display:grid;place-items:center;width:2rem;height:2rem;border-radius:50%;background:var(--dz-c);color:#fff;font-weight:800}.dz-cb{display:grid;gap:.2rem}" +
-      ".dz-st{font-size:.74rem;color:var(--dz-mut)}html.fx .dz-ch{animation:dzIn .4s ease-out both;animation-delay:calc(var(--dz-i) * 70ms + .2s)}@keyframes dzIn{from{opacity:0;transform:translateY(8px)}}" +
-      ".dz-ok{position:absolute;right:.6rem;top:50%;font-family:'Courier New',monospace;font-weight:800;text-transform:uppercase;letter-spacing:.1em;color:#1f6f43;border:2px solid #1f6f43;border-radius:4px;padding:.05rem .4rem;opacity:0;transform:translateY(-50%) rotate(-8deg) scale(2);pointer-events:none}" +
-      ".dz-ch.dz-go{border-left-color:#1f6f43!important}.dz-ch.dz-go .dz-ok{animation:dzOk .4s cubic-bezier(.2,1.4,.4,1) forwards}@keyframes dzOk{to{opacity:.9;transform:translateY(-50%) rotate(-8deg) scale(1)}}.dz-choices.dz-busy .dz-ch:not(.dz-go){opacity:.45}" +
-      ".dz-res .outcome{font-family:Georgia,'Times New Roman',serif;font-size:1rem;line-height:1.55;color:var(--dz-ink)}.dz-res h2{font-family:Georgia,serif;color:var(--dz-ink)}";
+      ".dz{margin-top:.4rem}.dz-card .fx-ribbon{display:none!important}" +
+      ".dz-card{position:relative;border:1px solid var(--border)!important;border-left:3px solid var(--dz-c)!important;border-radius:14px!important;padding:.8rem .95rem!important;" +
+      "background:linear-gradient(135deg,color-mix(in srgb,var(--dz-c) 10%,transparent),transparent 45%),var(--panel)!important}" +
+      ".dz-card::before{display:none}" +
+      ".dz-head{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin-bottom:.35rem;font-size:.72rem}" +
+      ".dz-cat{background:color-mix(in srgb,var(--dz-c) 22%,transparent);color:var(--text);border:1px solid color-mix(in srgb,var(--dz-c) 45%,transparent);border-radius:999px;padding:.1rem .55rem;font-weight:700}" +
+      ".dz-eye{color:var(--text-dim);text-transform:uppercase;letter-spacing:.06em;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 8rem}" +
+      ".dz-tag{color:var(--accent);font-weight:700}.dz-wk{color:var(--text-dim);font-variant-numeric:tabular-nums}" +
+      ".dz-stamp{font-family:var(--font-mono,monospace);font-weight:700;text-transform:uppercase;letter-spacing:.12em;font-size:.62rem;color:#ff6b6b;border:1px solid currentColor;border-radius:4px;padding:.05rem .35rem}.dz-arch{color:#3ddc97}" +
+      "html.fx .dz-stamp{animation:dzStamp .4s cubic-bezier(.2,1.4,.4,1) .1s both}@keyframes dzStamp{from{opacity:0;transform:scale(1.8)}}" +
+      ".dz-title{font-size:1.08rem;line-height:1.25;margin:.1rem 0 .3rem}" +
+      ".dz-brief{font-size:.88rem;line-height:1.45;color:var(--text-dim)!important;margin:0 0 .45rem}" +
+      ".dz-gauge{margin:.2rem 0 .5rem;height:5px}" +
+      ".dz-sit{display:flex;flex-wrap:wrap;gap:.3rem .8rem;margin:0 0 .55rem;font-size:.74rem;color:var(--text-dim)}.dz-sit small{font-size:inherit}.dz-sit b{color:var(--text);font-variant-numeric:tabular-nums}" +
+      ".dz-choices{display:grid;gap:.35rem}@media (min-width:760px){.dz-choices.dz-many{grid-template-columns:1fr 1fr}}" +
+      ".dz-ch{position:relative;display:grid!important;grid-template-columns:1.5rem minmax(0,1fr) auto;gap:.55rem;align-items:center;text-align:left;margin:0!important;" +
+      "background:var(--panel-2)!important;border:1px solid var(--border)!important;border-radius:10px!important;padding:.45rem .6rem!important;min-height:0!important;transition:background .15s,border-color .15s,transform .15s}" +
+      ".dz-ch:hover{background:color-mix(in srgb,var(--dz-c) 12%,transparent)!important;border-color:color-mix(in srgb,var(--dz-c) 55%,transparent)!important;transform:translateX(2px)}" +
+      ".dz-ch .clabel{font-weight:650;font-size:.86rem;line-height:1.25}.dz-ch .chint{font-size:.74rem;line-height:1.3;color:var(--text-dim)!important;margin:0!important}" +
+      ".dz-n{display:grid;place-items:center;width:1.5rem;height:1.5rem;border-radius:7px;background:color-mix(in srgb,var(--dz-c) 25%,transparent);color:var(--text);font-weight:800;font-size:.72rem}.dz-cb{display:grid;gap:.1rem;min-width:0}" +
+      ".dz-st{display:flex;gap:.15rem;font-size:.8rem;opacity:.85}.dz-st i{font-style:normal}" +
+      "html.fx .dz-ch{animation:dzIn .3s ease-out both;animation-delay:calc(var(--dz-i) * 40ms + .1s)}@keyframes dzIn{from{opacity:0;transform:translateY(5px)}}" +
+      ".dz-ok{position:absolute;right:.5rem;top:50%;font-size:.68rem;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:#3ddc97;background:var(--panel-solid);border:1px solid currentColor;border-radius:6px;padding:.1rem .4rem;opacity:0;transform:translateY(-50%) scale(1.6);pointer-events:none}" +
+      ".dz-ch.dz-go{border-color:#3ddc97!important;background:rgba(61,220,151,.1)!important}.dz-ch.dz-go .dz-ok{animation:dzOk .3s cubic-bezier(.2,1.4,.4,1) forwards}@keyframes dzOk{to{opacity:1;transform:translateY(-50%) scale(1)}}.dz-choices.dz-busy .dz-ch:not(.dz-go){opacity:.4}" +
+      ".dz-res .outcome{font-size:.92rem;line-height:1.5}@media (max-width:480px){.dz-card .dz-stamp{display:none}}";
     document.head.appendChild(css);
   })();
   // il timbro sulla scelta: mezzo secondo di animazione, poi il clic prosegue come sempre
@@ -67413,7 +67465,7 @@
     if (!document.documentElement.classList.contains("fx") || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
     e.stopImmediatePropagation(); e.preventDefault();
     b.classList.add("dz-go"); if (wrap) wrap.classList.add("dz-busy");
-    setTimeout(function () { b.setAttribute("data-dz-go", "1"); b.click(); }, 480);
+    setTimeout(function () { b.setAttribute("data-dz-go", "1"); b.click(); }, 380);
   }, true);
 
   // ---------- Presidenza: il Colle guarda il Parlamento, i conti e i sondaggi ----------
