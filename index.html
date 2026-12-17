@@ -625,6 +625,9 @@
   }
   .fiscal-input:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--glow-accent); }
   .fiscal-input[disabled] { opacity: 0.5; }
+  .fiscal-group { margin: 14px 0 6px; font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted, #9aa3b2); font-weight: 600; }
+  .fiscal-u { font-size: 0.78rem; opacity: 0.8; margin-left: 4px; }
+  .fiscal-eu { font-size: 0.72rem; opacity: 0.7; margin-top: 4px; }
   .fiscal-input::-webkit-outer-spin-button, .fiscal-input::-webkit-inner-spin-button { opacity: 0.6; }
   /* Barra di ricerca dei temi (referendum/leggi/mozioni/modifiche): stile "motore di ricerca", lente
      d'ingrandimento fissa a sinistra dentro la stessa pillola dell'input, non un'icona separata a lato. */
@@ -4072,8 +4075,37 @@
       FISCAL_GETTITO.irpef * fiscalRateYield(avg(fp.irpef) / avg(base.irpef)) +
       FISCAL_GETTITO.iva * fiscalRateYield((+fp.ivaOrdinaria || 0) / base.ivaOrdinaria) +
       FISCAL_GETTITO.ires * fiscalRateYield((+fp.ires || 0) / base.ires) +
-      FISCAL_GETTITO.patrimonialePunto * pat * Math.max(0, 1 - 0.08 * pat);
+      FISCAL_GETTITO.patrimonialePunto * pat * Math.max(0, 1 - 0.08 * pat) + fiscalExtraDeltaShare(fp);
   }
+  // Richiesto da un giocatore: "aumentare le possibilità di ridurre le tasse e adeguarle agli standard
+  // UE, come l'IVA minima, le accise su tabacco, alcol e benzina, le addizionali, il bollo auto e
+  // quello sul conto corrente". Ogni voce ha il suo gettito reale (quota del PIL al valore di
+  // partenza, già compresa nelle "altre entrate"), effetti propri quando cambia e un valore indicativo
+  // di riferimento europeo. Il gettito di ogni voce segue la stessa curva delle imposte principali.
+  var FISCAL_EXTRA = [
+    { k: "ivaRidotta", g: "IVA", label: "IVA ridotta (alimenti, bollette, turismo)", u: "%", step: 0.5, max: 20, share: 0.011, eu: 9.5, fx: { felicita: -0.06 } },
+    { k: "ivaMinima", g: "IVA", label: "IVA minima (pane, latte, libri, farmaci)", u: "%", step: 0.5, max: 10, share: 0.0045, eu: 4.6, fx: { felicita: -0.08 } },
+    { k: "acciseCarburanti", g: "Accise", label: "Accise su benzina e gasolio", u: "cent/litro", step: 1, max: 120, share: 0.0115, eu: 55, fx: { felicita: -0.02, ambientalismo: 0.015 } },
+    { k: "acciseTabacchi", g: "Accise", label: "Accise sui tabacchi", u: "% del prezzo", step: 1, max: 90, share: 0.0068, eu: 60, fx: { sanita: 0.02, felicita: -0.005 } },
+    { k: "acciseAlcol", g: "Accise", label: "Accise sugli alcolici", u: "€/ettolitro anidro", step: 10, max: 4000, share: 0.0005, eu: 1900, fx: { sanita: 0.0004 } },
+    { k: "addizionali", g: "Tributi locali e bolli", label: "Addizionali IRPEF regionali e comunali (media)", u: "%", step: 0.1, max: 5, share: 0.0095, eu: null, fx: { felicita: -0.25 } },
+    { k: "bolloAuto", g: "Tributi locali e bolli", label: "Bollo auto (media annua)", u: "€", step: 5, max: 600, share: 0.0033, eu: null, fx: { felicita: -0.002 } },
+    { k: "bolloConto", g: "Tributi locali e bolli", label: "Imposta di bollo sul conto corrente", u: "€ l'anno", step: 0.1, max: 150, share: 0.0012, eu: null, fx: { felicita: -0.004 } }
+  ];
+  // riferimenti europei indicativi per le imposte principali (medie UE arrotondate)
+  var FISCAL_EU_MAIN = { iva: 21.8, ires: 21.3 };
+  function fiscalExtraEnsure(fp) {
+    fp = fp || state.fiscalPolicy; if (!fp) return fp;
+    var base = freshFiscalPolicy();
+    FISCAL_EXTRA.forEach(function (x) { if (typeof fp[x.k] !== "number" || !isFinite(fp[x.k])) fp[x.k] = base[x.k]; });
+    return fp;
+  }
+  function fiscalExtraDeltaShare(fp) {
+    var base = freshFiscalPolicy(), d = 0;
+    FISCAL_EXTRA.forEach(function (x) { var v = typeof fp[x.k] === "number" ? fp[x.k] : base[x.k]; d += x.share * (fiscalRateYield(v / base[x.k]) - 1); });
+    return d;
+  }
+  function fiscalExtraFmt(x, v) { return (x.step < 1 ? fmt1(v) : String(Math.round(v))).replace(".", ","); }
   // gettito annuo a cui tendono le entrate con queste aliquote (miliardi)
   function fiscalRevenueTarget(rates) {
     var cp = state.countryProfile || {}, econSignal = ((cp.economia || 5) + (cp.pil || 5)) / 2 - 5;
@@ -4084,7 +4116,7 @@
   // aliquote in un solo provvedimento. Ora tutti i campi si modificano liberamente nel modulo e si
   // salvano insieme con un solo intervento: il raffreddamento (più lungo, essendo un intervento più
   // ampio) si applica alla manovra nel suo complesso, non a ogni singola aliquota.
-  var FISCAL_BATCH_COOLDOWN_TURNS = 15;
+  var FISCAL_BATCH_COOLDOWN_TURNS = 10;
   function saveFiscalPolicyBatch(values) {
     var p = state.player;
     if (!p || p.parliamentRole !== "governo" || state.currencyAbolished) return null;
@@ -4098,8 +4130,24 @@
     var newIva = isFinite(parseFloat(values.iva)) ? clamp(parseFloat(values.iva), FISCAL_BOUNDS.iva[0], FISCAL_BOUNDS.iva[1]) : fp.ivaOrdinaria;
     var newIres = isFinite(parseFloat(values.ires)) ? clamp(parseFloat(values.ires), FISCAL_BOUNDS.ires[0], FISCAL_BOUNDS.ires[1]) : fp.ires;
     var newPatrimoniale = isFinite(parseFloat(values.patrimoniale)) ? clamp(parseFloat(values.patrimoniale), FISCAL_BOUNDS.patrimoniale[0], FISCAL_BOUNDS.patrimoniale[1]) : fp.patrimoniale;
-    var totalDelta = newIrpef.reduce(function (s, v, i) { return s + (v - before.irpef[i]); }, 0) + (newIva - before.iva) + (newIres - before.ires) + (newPatrimoniale - before.patrimoniale);
-    if (!totalDelta) return null;
+    fiscalExtraEnsure(fp);
+    var base0 = freshFiscalPolicy(), extraNew = {}, extraNorm = 0, extraTxt = [];
+    FISCAL_EXTRA.forEach(function (x) {
+      var v = parseFloat(values[x.k]); v = isFinite(v) ? clamp(v, 0, x.max) : fp[x.k];
+      extraNew[x.k] = v;
+      // ogni voce pesa sulla percezione in proporzione al suo gettito: un punto di IVA minima non vale un centesimo di bollo
+      if (v !== fp[x.k]) { extraNorm += (v - fp[x.k]) / base0[x.k] * x.share * 400; extraTxt.push(x.label.split(" (")[0] + " " + fiscalExtraFmt(x, v) + (x.u.charAt(0) === "%" ? "" : " ") + x.u); }
+    });
+    var totalDelta = newIrpef.reduce(function (s, v, i) { return s + (v - before.irpef[i]); }, 0) + (newIva - before.iva) + (newIres - before.ires) + (newPatrimoniale - before.patrimoniale) + extraNorm;
+    if (!totalDelta && !extraTxt.length) return null;
+    var cpx = state.countryProfile, fxSum = {};
+    FISCAL_EXTRA.forEach(function (x) {
+      var dv = extraNew[x.k] - fp[x.k]; if (!dv) return;
+      Object.keys(x.fx).forEach(function (m) { fxSum[m] = (fxSum[m] || 0) + x.fx[m] * dv; });
+      fp[x.k] = extraNew[x.k];
+    });
+    // una sola manovra non può stravolgere da sola un indicatore: effetto massimo ±0,6 per voce
+    Object.keys(fxSum).forEach(function (m) { if (cpx && typeof cpx[m] === "number") cpx[m] = clamp(cpx[m] + clamp(fxSum[m], -0.6, 0.6), 1, 10); });
     fp.irpef.forEach(function (br, i) { br.aliquota = newIrpef[i]; });
     fp.ivaOrdinaria = newIva;
     fp.ires = newIres;
@@ -4112,7 +4160,7 @@
     if (state.consensoGoverno !== undefined) state.consensoGoverno = clamp(state.consensoGoverno + (raising ? -rand(0.3, 1) : rand(0.3, 1)) * magnitude, 0, 100);
     var resultText = "Il governo vara una manovra fiscale che " + (raising ? "alza nel complesso la pressione fiscale" : "abbassa nel complesso la pressione fiscale") +
       ": IRPEF " + fp.irpef.map(function (br) { return fmt1(br.aliquota) + "%"; }).join("/") + ", IVA " + fmt1(fp.ivaOrdinaria) + "%, IRES " + fmt1(fp.ires) + "%" +
-      (fp.patrimoniale ? ", patrimoniale " + fmt1(fp.patrimoniale) + "%" : "") + ".";
+      (fp.patrimoniale ? ", patrimoniale " + fmt1(fp.patrimoniale) + "%" : "") + (extraTxt.length ? "; " + extraTxt.join(", ") : "") + ".";
     state.log.unshift({ week: state.turn, title: "Manovra fiscale", choiceLabel: raising ? "Aliquote in aumento" : "Aliquote in calo", result: resultText, headlines: [], type: "dossier", cat: "Fisco" });
     return { resultText: resultText, headlines: [] };
   }
@@ -4153,14 +4201,25 @@
       (saldo > 0 ? " Metà dell'avanzo si aggiunge al tesoretto della manovra di bilancio." : "");
   }
   function fiscalRatesFromInputs(root) {
-    var fp = state.fiscalPolicy, r = { irpef: fp.irpef.map(function (br) { return { aliquota: br.aliquota }; }), ivaOrdinaria: fp.ivaOrdinaria, ires: fp.ires, patrimoniale: fp.patrimoniale };
+    var fp = fiscalExtraEnsure(state.fiscalPolicy), r = { irpef: fp.irpef.map(function (br) { return { aliquota: br.aliquota }; }), ivaOrdinaria: fp.ivaOrdinaria, ires: fp.ires, patrimoniale: fp.patrimoniale };
+    FISCAL_EXTRA.forEach(function (x) { r[x.k] = fp[x.k]; });
     root.querySelectorAll("[data-fiscal-input]").forEach(function (inp) {
       var k = inp.getAttribute("data-fiscal-input"), v = parseFloat(inp.value); if (!isFinite(v)) return;
       if (k.indexOf("irpef_") === 0) { var i = +k.slice(6); if (r.irpef[i]) r.irpef[i].aliquota = clamp(v, 0, 70); }
       else if (k === "iva") r.ivaOrdinaria = clamp(v, 0, 27); else if (k === "ires") r.ires = clamp(v, 0, 50); else if (k === "patrimoniale") r.patrimoniale = clamp(v, 0, 5);
+      else FISCAL_EXTRA.forEach(function (x) { if (x.k === k) r[k] = clamp(v, 0, x.max); });
     });
     return r;
   }
+  document.addEventListener("click", function (e) {
+    var bt = e.target && e.target.closest && e.target.closest("[data-fiscal-eu]"); if (!bt) return;
+    var sec = bt.closest("section") || document;
+    var set = function (k, v) { var inp = sec.querySelector('[data-fiscal-input="' + k + '"]'); if (inp && !inp.disabled) inp.value = v; };
+    set("iva", FISCAL_EU_MAIN.iva); set("ires", FISCAL_EU_MAIN.ires);
+    FISCAL_EXTRA.forEach(function (x) { if (x.eu != null) set(x.k, x.eu); });
+    var pv = sec.querySelector("[data-fiscal-preview]"); if (pv) pv.innerHTML = fiscalPreviewText(fiscalRatesFromInputs(sec));
+    showSaveStatus("Valori portati alla media europea indicativa: controlla le entrate previste e salva la manovra per applicarli.", false);
+  });
   document.addEventListener("input", function (e) {
     var t = e.target; if (!t || !t.closest || !t.closest("[data-fiscal-input]")) return;
     var sec = t.closest("section") || document, pv = sec.querySelector("[data-fiscal-preview]");
@@ -4174,7 +4233,7 @@
         '<p class="ci-hint">Con l\'abolizione della moneta, aliquote fiscali e gettito non hanno più alcun significato: l\'economia del paese è ormai interamente pianificata e redistribuita, senza scambio monetario.</p></details></section>';
     }
     if (p.parliamentRole !== "governo") return "";
-    var fp = state.fiscalPolicy;
+    var fp = fiscalExtraEnsure(state.fiscalPolicy);
     var cd = (state.fiscalCooldownTurn || 0) - state.turn;
     var onCooldown = cd > 0;
     var html = '<section aria-label="Politica Fiscale"><details class="log"><summary>Politica Fiscale<span>▾</span></summary>' +
@@ -4191,7 +4250,16 @@
     html += field("IVA ordinaria", fp.ivaOrdinaria, "iva");
     html += field("IRES sulle imprese", fp.ires, "ires");
     html += field("Imposta patrimoniale", fp.patrimoniale, "patrimoniale");
-    html += '</div><p class="ci-hint" data-fiscal-preview>' + fiscalPreviewText(fp) + "</p>";
+    var lastG = "";
+    FISCAL_EXTRA.forEach(function (x) {
+      if (x.g !== lastG) { html += '</div><p class="fiscal-group">' + x.g + '</p><div class="stat-grid">'; lastG = x.g; }
+      html += '<div class="stat-tile"><div class="label">' + x.label + '</div><div class="row">' +
+        '<input type="number" step="' + x.step + '" min="0" max="' + x.max + '" class="fiscal-input" data-fiscal-input="' + x.k + '" value="' + (x.step < 1 ? fmt1(fp[x.k]) : Math.round(fp[x.k])) + '"' + (onCooldown ? " disabled" : "") + '><span class="fiscal-u">' + x.u + "</span></div>" +
+        (x.eu != null ? '<div class="fiscal-eu">media UE ~' + fiscalExtraFmt(x, x.eu) + "</div>" : "") + "</div>";
+    });
+    html += '</div><button type="button" class="save-bar-btn" data-fiscal-eu' + (onCooldown ? " disabled" : "") + '>Allinea alla media UE</button>' +
+      '<p class="ci-hint">Porta IVA, IRES, IVA ridotte e accise ai valori medi europei (indicativi): i campi si compilano, poi controlli le entrate previste e salvi. IVA ordinaria UE ~' + fmt1(FISCAL_EU_MAIN.iva).replace(".", ",") + "%, IRES ~" + fmt1(FISCAL_EU_MAIN.ires).replace(".", ",") + "%.</p>";
+    html += '<p class="ci-hint" data-fiscal-preview>' + fiscalPreviewText(fp) + "</p>";
     html += '<button type="button" class="staff-btn hire" id="save-fiscal-btn"' + (onCooldown ? " disabled" : "") + '>Salva la manovra fiscale</button></details></section>';
     return html;
   }
@@ -28482,7 +28550,8 @@
   function freshFiscalPolicy() {
     return {
       irpef: [{ soglia: 28000, aliquota: 23 }, { soglia: 50000, aliquota: 35 }, { soglia: Infinity, aliquota: 43 }],
-      ivaOrdinaria: 22, ivaRidotta: 10, ires: 24, patrimoniale: 0
+      ivaOrdinaria: 22, ivaRidotta: 10, ires: 24, patrimoniale: 0,
+      ivaMinima: 4, acciseCarburanti: 67, acciseTabacchi: 59, acciseAlcol: 1036, addizionali: 2.2, bolloAuto: 200, bolloConto: 34.2
     };
   }
   // Il Programma Spaziale Nazionale: una progressione di tappe reali (dal primo satellite alla missione
@@ -51174,6 +51243,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "17 dicembre 2026", m: "partito", t: "Più tasse da toccare: IVA ridotte, accise, addizionali e bolli", x: "Nel pannello Politica Fiscale ci sono ora IVA ridotta e minima, accise su carburanti, tabacchi e alcolici, addizionali IRPEF, bollo auto e bollo sul conto corrente, ognuna con il suo gettito reale ed effetti su felicità, salute e ambiente. Il pulsante «Allinea alla media UE» compila i valori europei indicativi. Le manovre fiscali si possono fare ogni 10 settimane invece di 15." },
     { d: "17 dicembre 2026", m: "partito", t: "Le tasse contano davvero sulle entrate", x: "Il gettito ora dipende dalle aliquote: IRPEF, IVA e IRES a zero tolgono circa 400 miliardi di entrate in pochi mesi, mentre tasse troppo alte rendono sempre meno. Nel pannello Politica Fiscale vedi subito le entrate previste prima di salvare. Metà dell'avanzo di bilancio si aggiunge al tesoretto della manovra e si può stanziare." },
     { d: "16 dicembre 2026", m: "partito", t: "Legge di Bilancio: voto in Parlamento, emendamenti e servizi pubblici", x: "La manovra ora ha un vero iter in Parlamento, con la scadenza del 31 dicembre. In autunno si apre la sessione di bilancio: chi guida il governo presenta la manovra alle Camere, i gruppi depositano emendamenti (quanto e a quale voce, con quale copertura) e il governo li accoglie o li respinge. Poi c'è il voto finale alla Camera, gruppo per gruppo, con chi ha votato contro e perché. Se sei Presidente del Consiglio decidi tu sugli emendamenti: respingere quello di un alleato può costarti il suo voto. Se non governi puoi proporre un emendamento del tuo gruppo e votare la manovra. Se passa entra in vigore il 1° gennaio, se no scatta l'esercizio provvisorio. Ogni anno si riparte da una bozza vuota (corretto: prima i cursori restavano quelli dell'anno prima). Nuovi Servizi pubblici, proposti da un giocatore: pensioni, sanità, scuola, università, strade, ferrovie e trasporto locale si possono potenziare, tagliare, privatizzare o abolire, con anziani, giovani, famiglie, lavoratori e imprese che reagiscono in modo diverso. Infine, nelle modifiche di legge ora si vede chi ha votato contro e perché non sono passate." },
     { d: "16 dicembre 2026", m: "partito", t: "Niente ultimatum della coalizione senza seggi", x: "Corretto un problema segnalato da un giocatore: gli alleati mandavano ultimatum sul patto di coalizione anche a un partito senza nemmeno un seggio in Parlamento. Ora il patto di coalizione nasce solo quando entri in Parlamento; se l'avevi già, resta sospeso finché non hai seggi (niente ultimatum né vertici, rapporti fermi), e le scadenze delle linee rosse ripartono con almeno 12 settimane di margine quando entri in Aula." },
