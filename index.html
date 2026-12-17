@@ -51243,6 +51243,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "17 dicembre 2026", m: "partito", t: "Alleanze: il tavolo della trattativa", x: "Invitare un partito o una coalizione ora apre una trattativa vera: chi guida la coalizione (tu, loro o le primarie), quanti ministeri prometti in caso di vittoria, le loro richieste per il programma da accettare o respingere, la linea rossa e un contributo alla campagna. Vedi in diretta la probabilità di un sì e da cosa dipende. Le condizioni firmate contano: i punti entrano nel patto di coalizione, i ministeri vanno dati quando andate al governo e la guida promessa va rispettata, altrimenti gli alleati se lo ricordano." },
     { d: "17 dicembre 2026", m: "presidente", t: "Dal Quirinale puoi guidare anche il Governo", x: "Nella scheda Governo puoi proporre un patto al Presidente del Consiglio (servono rapporti con il Governo di almeno 45/100). Se accetta, guidi tu la linea del Governo: aliquote fiscali, Legge di Bilancio con emendamenti e voto, misure di bilancio, e ogni settimana una direttiva tra dieci temi (crescita, lavoro, sanità, scuola, casa, sicurezza, energia, trasporti, giustizia, immigrazione). Il prezzo: prestigio e rapporti con il Parlamento calano e il tuo gradimento segue quello del Governo. Se cambia il premier il patto decade; puoi anche restituire l'autonomia quando vuoi." },
     { d: "17 dicembre 2026", m: "partito", t: "Più tasse da toccare: IVA ridotte, accise, addizionali e bolli", x: "Nel pannello Politica Fiscale ci sono ora IVA ridotta e minima, accise su carburanti, tabacchi e alcolici, addizionali IRPEF, bollo auto e bollo sul conto corrente, ognuna con il suo gettito reale ed effetti su felicità, salute e ambiente. Il pulsante «Allinea alla media UE» compila i valori europei indicativi. Le manovre fiscali si possono fare ogni 10 settimane invece di 15." },
     { d: "17 dicembre 2026", m: "partito", t: "Le tasse contano davvero sulle entrate", x: "Il gettito ora dipende dalle aliquote: IRPEF, IVA e IRES a zero tolgono circa 400 miliardi di entrate in pochi mesi, mentre tasse troppo alte rendono sempre meno. Nel pannello Politica Fiscale vedi subito le entrate previste prima di salvare. Metà dell'avanzo di bilancio si aggiunge al tesoretto della manovra e si può stanziare." },
@@ -68196,6 +68197,213 @@
       showSaveStatus(res2.resultText, false); save(); render();
     }
   });
+
+  // ---------- Alleanze: il tavolo della trattativa ----------
+  // Richiesto da un giocatore: "ampliare il settore delle alleanze con i partiti e le coalizioni ed entrare
+  // più nel profondo nelle condizioni di alleanza". Prima un invito era un clic con un sì o un no. Ora si
+  // apre un tavolo: chi guida la coalizione, quanti ministeri prometti in caso di vittoria, i punti di
+  // programma che l'altro partito chiede (accettati o respinti, con l'eventuale linea rossa) e un
+  // contributo alla campagna. Ogni condizione sposta la probabilità di un sì, che si vede prima di
+  // proporre. Le condizioni firmate restano: i punti entrano nel patto di coalizione, i ministeri e la
+  // guida della coalizione vengono verificati quando si va al governo, il contributo si paga subito.
+  var anNeg = null;
+  function anTerms() { var p = state.player; if (!p.allyTerms) p.allyTerms = {}; return p.allyTerms; }
+  function anPollOf(id) { return id === "player" ? (state.player.sondaggi || 0) : (state.parties[id] || 0); }
+  function anTargetInfo(kind, id) {
+    var p = state.player, fam = familyById(p.family), members, leadId, name, base, categorical = false;
+    if (kind === "bloc") {
+      var coal = coalitionById(id); if (!coal) return null;
+      members = liveCoalitionMemberIds(coal); if (!members.length) return null;
+      leadId = members.slice().sort(function (a, b) { return anPollOf(b) - anPollOf(a); })[0];
+      name = coal.label;
+      if (blocTooFarFor(id, fam.id)) { categorical = true; base = 0; }
+      else if (id === "centrodestra") base = CENTRODESTRA_ALIGNED_FAMILIES[fam.id] ? 0.75 : 0.2;
+      else if (id === "campolargo") base = CAMPOLARGO_ALIGNED_FAMILIES[fam.id] ? 0.75 : CENTRIST_SWING_FAMILIES[fam.id] ? 0.55 : 0.2;
+      else { var avg = members.reduce(function (s, m) { return s + cpRel(m); }, 0) / members.length; base = clamp(0.15 + avg / 140, 0.08, 0.85); }
+    } else {
+      var pt = partyById(id); if (!pt) return null;
+      members = [id]; leadId = id; name = pt.name;
+      var rel = cpRel(id), incompat = !!(pt.familyId && wouldExceedCoalitionSpread(currentCoalitionFamilyIds(), pt.familyId));
+      if (incompat && rel < CORDIALE_RELATION_THRESHOLD) { categorical = true; base = 0; }
+      else base = incompat ? clamp(0.05 + rel / 220, 0.03, 0.35) : clamp(0.1 + rel / 140, 0.05, 0.85);
+    }
+    var weight = members.reduce(function (s, m) { return s + anPollOf(m); }, 0);
+    return { kind: kind, id: id, name: name, members: members, leadId: leadId, base: base, categorical: categorical, weight: weight, bigger: weight > (p.sondaggi || 0) };
+  }
+  function anDemands(leadId) {
+    var pt = partyById(leadId); if (!pt) return [];
+    var themes = (FAMILY_SIGNATURE_THEMES[pt.familyId] || []).concat(["economia", "lavoro", "sanita"]), out = [], seen = {};
+    for (var i = 0; i < themes.length && out.length < 2; i++) {
+      var k = themes[i]; if (seen[k]) continue; seen[k] = true;
+      out.push({ key: k, label: PROGRAM_THEME_LABELS[k] || k, noun: String(familyNoun(pt.familyId, k) || k).replace(/\.$/, "").toLowerCase(), ok: true });
+    }
+    return out;
+  }
+  function anOpen(kind, id) {
+    var info = anTargetInfo(kind, id); if (!info) return false;
+    anNeg = { kind: kind, id: id, lead: info.bigger ? "loro" : "tu", min: 0, contrib: 0, red: true, demands: anDemands(info.leadId) };
+    return true;
+  }
+  function anContribAmount(level) { var f = Math.max(0, state.player.fondi || 0); return Math.round(f * (level === 2 ? 0.05 : level === 1 ? 0.02 : 0)); }
+  function anOdds(n, info) {
+    if (info.categorical) return { p: 0, parts: [] };
+    var parts = [], b = 0, add = function (v, t) { b += v; parts.push([v, t]); };
+    if (n.lead === "loro") add(0.1, "guida della coalizione a loro");
+    else if (n.lead === "primarie") add(0.04, "primarie di coalizione");
+    else add(info.bigger ? -0.1 : -0.03, info.bigger ? "pretendi la guida pur essendo più piccolo" : "guida della coalizione a te");
+    if (n.min) add(n.min === 1 ? 0.06 : 0.11, n.min + " minister" + (n.min === 1 ? "o" : "i") + " promess" + (n.min === 1 ? "o" : "i"));
+    n.demands.forEach(function (d) { add(d.ok ? 0.07 : -0.05, (d.ok ? "accetti: " : "respingi: ") + d.noun); });
+    if (n.red && n.demands[0] && n.demands[0].ok) add(0.05, "linea rossa riconosciuta");
+    if (n.contrib) add(n.contrib === 1 ? 0.04 : 0.08, "contributo alla campagna");
+    return { p: clamp(info.base + b, 0.02, 0.95), parts: parts };
+  }
+  function anCommit() {
+    var n = anNeg, p = state.player; if (!n) return null;
+    var info = anTargetInfo(n.kind, n.id); if (!info) { anNeg = null; return null; }
+    var odds = anOdds(n, info), win = Math.random() < odds.p;
+    // l'esito l'ha già deciso il tavolo: la funzione di sempre registra l'alleanza (o il rifiuto)
+    var origRandom = Math.random, first = true;
+    Math.random = function () { if (first) { first = false; return win ? 0 : 0.9999; } return origRandom(); };
+    var res;
+    try { res = n.kind === "bloc" ? inviteToBloc(n.id) : inviteParty(n.id); } finally { Math.random = origRandom; }
+    if (!res) return null;
+    if (res.accepted) {
+      var amt = anContribAmount(n.contrib); if (amt > 0) p.fondi = Math.max(0, (p.fondi || 0) - amt);
+      var terms = anTerms(), t = { turn: state.turn, kind: n.kind, target: n.id, name: info.name, leadId: info.leadId, lead: n.lead, min: n.min, contrib: amt,
+        demands: n.demands.filter(function (d) { return d.ok; }).map(function (d, i) { return { key: d.key, label: d.label, noun: d.noun, red: !!(n.red && i === 0 && n.demands[0].ok) }; }), rejected: n.demands.filter(function (d) { return !d.ok; }).map(function (d) { return d.noun; }) };
+      terms[info.leadId] = t;
+      cpAddRel(info.leadId, 4);
+      var pc = cpPact(); if (pc) anMergeIntoPact(pc);
+      var txt = "Accordo firmato con " + info.name + ": " + anTermsText(t) + ".";
+      cpLog("Accordo di coalizione firmato", info.name, txt);
+      res.text = txt;
+    }
+    anNeg = null;
+    return res;
+  }
+  function anTermsText(t) {
+    var bits = [];
+    bits.push(t.lead === "loro" ? "guida della coalizione a " + cpName(t.leadId) : t.lead === "primarie" ? "candidato premier scelto con le primarie di coalizione" : "guida della coalizione a te");
+    if (t.min) bits.push(t.min + " minister" + (t.min === 1 ? "o" : "i") + " promess" + (t.min === 1 ? "o" : "i") + " in caso di vittoria");
+    if (t.demands.length) bits.push("nel programma: " + t.demands.map(function (d) { return d.noun + (d.red ? " (linea rossa)" : ""); }).join("; "));
+    if (t.contrib) bits.push("contributo di " + fmtEuro(t.contrib) + " alla campagna");
+    return bits.join(", ");
+  }
+  // i punti firmati entrano nel patto di coalizione, a nome di chi li ha chiesti
+  function anMergeIntoPact(pc) {
+    var terms = anTerms();
+    Object.keys(terms).forEach(function (lid) {
+      var t = terms[lid]; if (!pc.allies || !pc.allies[lid] || t.merged === pc.startTurn) return;
+      t.merged = pc.startTurn;
+      t.demands.forEach(function (d) {
+        var ex = pc.chapters.filter(function (c) { return c.noun === d.noun; })[0];
+        if (!ex) { ex = { key: d.key, label: d.label, noun: d.noun, proposerId: lid, status: "todo" }; pc.chapters.push(ex); }
+        if (d.red) { pc.chapters.forEach(function (c) { if (c.proposerId === lid) c.red = false; }); ex.red = true; ex.proposerId = lid; }
+      });
+    });
+  }
+  var anOrigCpBuild = cpBuild;
+  cpBuild = function () { var pc = anOrigCpBuild.apply(this, arguments); try { if (pc) anMergeIntoPact(pc); } catch (e) {} return pc; };
+  // ministeri e guida della coalizione si verificano quando si va al governo
+  function anTick() {
+    var p = state.player; if (!p || !p.allyTerms || state.career) return;
+    var ge = state.govEntity || {}, mem = ge.memberIds || [], terms = p.allyTerms;
+    Object.keys(terms).forEach(function (lid) {
+      var t = terms[lid];
+      if (!partyById(lid)) { delete terms[lid]; return; }
+      var inGovTogether = p.parliamentRole === "governo" && mem.indexOf(lid) !== -1;
+      if (t.min && !t.minDone && inGovTogether) {
+        t.minDone = true; cpAddRel(lid, 6);
+        cpLog("Accordo di coalizione: ministeri", cpName(lid), cpFullName(lid) + " ottiene " + (t.min === 1 ? "il ministero promesso" : "i " + t.min + " ministeri promessi") + " nel nuovo governo: l'accordo è rispettato.");
+      } else if (t.min && !t.minDone && p.parliamentRole === "governo" && mem.length && mem.indexOf(lid) === -1 && !t.minBroken) {
+        t.minBroken = true; cpAddRel(lid, -12); p.reputazione = clamp(p.reputazione - 2, 0, 100);
+        cpLog("Accordo di coalizione tradito", cpName(lid), "Vai al governo senza " + cpFullName(lid) + ", a cui avevi promesso " + (t.min === 1 ? "un ministero" : t.min + " ministeri") + ": parlano di tradimento e i giornali ti danno torto.");
+      }
+      if (t.lead === "loro" && !t.leadDone && state.cabinet && state.cabinet.premierId === "player") {
+        t.leadDone = true; cpAddRel(lid, -15);
+        cpLog("Accordo di coalizione: Palazzo Chigi", cpName(lid), "L'accordo assegnava a " + cpFullName(lid) + " la guida della coalizione, ma Palazzo Chigi va a te. Ne esce un'alleanza piena di rancori.");
+      }
+    });
+  }
+  var anOrigTick = partyInterrTick;
+  partyInterrTick = function () { var r = anOrigTick.apply(this, arguments); try { anTick(); } catch (e) { if (window.console) console.error(e); } return r; };
+  function anSeg(field, opts, cur) {
+    return '<div class="an-seg">' + opts.map(function (o) { return '<button type="button" class="' + (String(cur) === String(o[0]) ? "on" : "") + '" data-an-set="' + field + ":" + o[0] + '">' + o[1] + "</button>"; }).join("") + "</div>";
+  }
+  function anHtml() {
+    var n = anNeg; if (!n || !state.player) return "";
+    var info = anTargetInfo(n.kind, n.id); if (!info) { anNeg = null; return ""; }
+    var odds = anOdds(n, info), pct = Math.round(odds.p * 100), lead = cpName(info.leadId);
+    var h = '<section aria-label="Trattativa di alleanza" class="an-box"><p class="eyebrow">Tavolo della trattativa</p><h3 style="margin:.1rem 0 .3rem">' + fxEsc(info.name) + "</h3>" +
+      '<p class="ci-hint">Peso nei sondaggi: ' + fmt1(info.weight).replace(".", ",") + "% contro il tuo " + fmt1(state.player.sondaggi || 0).replace(".", ",") + "%. Al tavolo per loro: " + fxEsc((partyById(info.leadId) || {}).leader ? partyById(info.leadId).leader + " (" + cpName(info.leadId) + ")" : cpFullName(info.leadId)) + ".</p>";
+    if (info.categorical) return h + '<p class="ci-hint"><strong>Rifiuto certo:</strong> le linee politiche sono troppo distanti. Prima serve un rapporto cordiale (60+).</p><div class="an-act"><button type="button" class="save-bar-btn" data-an-cancel>Chiudi</button></div></section>';
+    h += '<div class="an-row"><span class="an-l">Chi guida la coalizione</span>' + anSeg("lead", [["tu", "Tu"], ["loro", fxEsc(lead)], ["primarie", "Primarie"]], n.lead) + "</div>";
+    h += '<div class="an-row"><span class="an-l">Ministeri promessi in caso di vittoria</span>' + anSeg("min", [[0, "Nessuno"], [1, "Uno"], [2, "Due"]], n.min) + "</div>";
+    h += '<div class="an-row"><span class="an-l">Le loro richieste per il programma</span>' + n.demands.map(function (d, i) {
+      return '<div class="an-dem"><span><b>' + fxEsc(d.label) + "</b> · " + fxEsc(d.noun) + (i === 0 && n.red ? ' <i class="an-red">linea rossa</i>' : "") + "</span>" + anSeg("dem" + i, [[1, "Accetta"], [0, "Respingi"]], d.ok ? 1 : 0) + "</div>";
+    }).join("") + "</div>";
+    if (n.demands[0]) h += '<div class="an-row"><span class="an-l">Chiedono che «' + fxEsc(n.demands[0].noun) + '» sia una linea rossa (con scadenza nel patto)</span>' + anSeg("red", [[1, "Riconosci"], [0, "No"]], n.red ? 1 : 0) + "</div>";
+    h += '<div class="an-row"><span class="an-l">Contributo alla loro campagna</span>' + anSeg("contrib", [[0, "Nessuno"], [1, "2% della cassa" + (anContribAmount(1) ? " (" + fmtEuro(anContribAmount(1)) + ")" : "")], [2, "5% della cassa" + (anContribAmount(2) ? " (" + fmtEuro(anContribAmount(2)) + ")" : "")]], n.contrib) + "</div>";
+    h += '<div class="an-odds"><div class="an-ob"><span style="width:' + pct + '%" class="' + (pct >= 60 ? "ok" : pct >= 35 ? "mid" : "bad") + '"></span></div><b>' + pct + "% di probabilità di un sì</b>" +
+      '<ul class="an-parts"><li>Punto di partenza (vicinanza politica): ' + Math.round(info.base * 100) + "%</li>" + odds.parts.map(function (x) { return "<li>" + (x[0] >= 0 ? "+" : "−") + Math.round(Math.abs(x[0]) * 100) + " · " + fxEsc(x[1]) + "</li>"; }).join("") + "</ul></div>";
+    h += '<p class="ci-hint">Se accettano, le condizioni valgono davvero: i punti entrano nel patto di coalizione, i ministeri vanno dati quando andate al governo, la guida promessa va rispettata e il contributo si paga subito. Se rifiutano, riprovi tra 10 settimane.</p>';
+    return h + '<div class="an-act"><button type="button" class="pl-send" data-an-go>Proponi l\'accordo</button><button type="button" class="save-bar-btn" data-an-cancel>Lascia il tavolo</button></div></section>';
+  }
+  function anSignedHtml() {
+    var p = state.player; if (!p || !p.allianceId || !p.allyTerms) return "";
+    var coal = coalitionById(p.allianceId), live = coal ? liveCoalitionMemberIds(coal) : [];
+    var rows = Object.keys(p.allyTerms).filter(function (lid) { return live.indexOf(lid) !== -1; }).map(function (lid) {
+      var t = p.allyTerms[lid];
+      return "<li><strong>" + fxEsc(cpFullName(lid)) + "</strong> (settimana " + t.turn + "): " + fxEsc(anTermsText(t)) + (t.minDone ? " · ministeri assegnati ✅" : t.minBroken ? " · promessa dei ministeri tradita ❌" : "") + (t.leadDone ? " · guida promessa non rispettata ❌" : "") + "</li>";
+    });
+    return rows.length ? '<details class="log" open><summary>Accordi firmati con gli alleati<span>▾</span></summary><ul class="enacted-policy-list">' + rows.join("") + "</ul></details>" : "";
+  }
+  var anOrigPanel = renderCoalitionPanel;
+  renderCoalitionPanel = function () {
+    var out = anOrigPanel.apply(this, arguments);
+    var neg = anHtml(), signed = anSignedHtml();
+    if (!neg && !signed) return out;
+    return out.replace('<p class="eyebrow">Coalizioni e Alleanze</p>', '<p class="eyebrow">Coalizioni e Alleanze</p>' + neg + signed);
+  };
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = ".an-box{border:1px solid var(--accent,#7c6cf0);border-radius:14px;padding:12px 14px;margin:8px 0 14px;background:rgba(124,108,240,.06)}" +
+      ".an-row{margin:10px 0}.an-l{display:block;font-size:.8rem;opacity:.8;margin-bottom:5px}.an-seg{display:flex;flex-wrap:wrap;gap:6px}" +
+      ".an-seg button{flex:1 1 auto;min-width:72px;padding:7px 10px;border-radius:9px;border:1px solid var(--border,#333);background:transparent;color:inherit;font:inherit;font-size:.82rem;cursor:pointer}" +
+      ".an-seg button.on{background:var(--accent,#7c6cf0);border-color:var(--accent,#7c6cf0);color:#fff;font-weight:600}" +
+      ".an-dem{display:flex;flex-direction:column;gap:5px;margin:6px 0;padding:8px;border-radius:9px;background:rgba(255,255,255,.03)}.an-dem span{font-size:.85rem}" +
+      ".an-red{font-style:normal;font-size:.7rem;padding:1px 6px;border-radius:6px;background:rgba(220,70,70,.18);color:#f08080;margin-left:4px}" +
+      ".an-odds{margin:12px 0 6px}.an-ob{height:9px;border-radius:5px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:5px}.an-ob span{display:block;height:100%;transition:width .3s}" +
+      ".an-ob .ok{background:var(--good,#3ecf8e)}.an-ob .mid{background:var(--warning,#e3b23c)}.an-ob .bad{background:var(--critical,#e05555)}" +
+      ".an-parts{margin:6px 0 0;padding-left:18px;font-size:.78rem;opacity:.85}.an-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}";
+    document.head.appendChild(css);
+  })();
+  // l'invito apre il tavolo invece di partire subito
+  document.addEventListener("click", function (e) {
+    if (!state || !state.player || state.career || !e.target || !e.target.closest) return;
+    var b = e.target.closest("[data-invite-party],[data-invite-bloc]");
+    if (b) {
+      if (b.disabled) return;
+      e.stopPropagation(); e.preventDefault();
+      var kind = b.hasAttribute("data-invite-bloc") ? "bloc" : "party", id = b.getAttribute(kind === "bloc" ? "data-invite-bloc" : "data-invite-party");
+      if (anOpen(kind, id)) { render(); var box = document.querySelector(".an-box"); if (box) box.scrollIntoView({ behavior: "smooth", block: "start" }); }
+      return;
+    }
+    var s = e.target.closest("[data-an-set]");
+    if (s && anNeg) {
+      var kv = s.getAttribute("data-an-set").split(":"), f = kv[0], v = kv[1];
+      if (f === "lead") anNeg.lead = v; else if (f === "min") anNeg.min = +v; else if (f === "contrib") anNeg.contrib = +v; else if (f === "red") anNeg.red = v === "1";
+      else if (f.indexOf("dem") === 0) { var d = anNeg.demands[+f.slice(3)]; if (d) d.ok = v === "1"; }
+      var y = window.scrollY; render(); window.scrollTo(0, y); return;
+    }
+    if (e.target.closest("[data-an-cancel]")) { anNeg = null; render(); return; }
+    if (e.target.closest("[data-an-go]")) {
+      var res = anCommit();
+      if (!res) { showSaveStatus("Non puoi ancora proporre questo accordo.", true); render(); return; }
+      showSaveStatus(res.accepted ? (res.text || res.label + " ha accettato!") : res.label + " ha detto no: riprova tra 10 settimane.", !res.accepted);
+      save(); render();
+    }
+  }, true);
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
