@@ -2812,10 +2812,11 @@
     var fpIdx = state.currencyAbolished ? 0 : (fiscalPressureIndex() || 0);
     if (fpIdx) state.countryProfile.aziende = clamp(state.countryProfile.aziende - fpIdx * 0.01, 1, 10);
     // un paese che va meglio incassa di più e spende meno in ammortizzatori sociali, e viceversa
-    var entrateTarget = state.pilMld * clamp(0.438 + fpIdx * 0.006 + econSignal * 0.004, 0.25, 0.62);
+    var entrateTarget = fiscalRevenueTarget();
     var usciteTarget = state.pilMld * clamp(0.466 - econSignal * 0.004, 0.3, 0.65) + (b.strutturale || 0) * scale;
     if (constitutionHas("pareggio_bilancio")) usciteTarget = Math.min(usciteTarget, entrateTarget);
-    b.entrate = Math.max(300, b.entrate + (entrateTarget - b.entrate) * 0.012 + (Math.random() - 0.5) * 1.5);
+    // il gettito segue le aliquote nel giro di qualche mese (metà della strada in circa 3 mesi)
+    b.entrate = Math.max(150, b.entrate + (entrateTarget - b.entrate) * 0.05 + (Math.random() - 0.5) * 1.5);
     b.uscite = Math.max(300, b.uscite + (usciteTarget - b.uscite) * 0.012 + (Math.random() - 0.5) * 1.5);
     // le spese una tantum si esauriscono nel giro di un anno circa
     b.extra = (b.extra || 0) * 0.975; if (Math.abs(b.extra) < 0.05) b.extra = 0;
@@ -4053,6 +4054,31 @@
     return (irpefAvg - irpefBaseAvg) * 0.4 + (fp.ires - base.ires) * 0.3 + (fp.ivaOrdinaria - base.ivaOrdinaria) * 0.2 + (fp.patrimoniale - base.patrimoniale) * 0.1;
   }
   var FISCAL_BOUNDS = { irpef: [0, 70], iva: [0, 27], ires: [0, 50], patrimoniale: [0, 5] };
+  // Segnalato da un giocatore: azzerando le tasse le entrate non scendevano. Il gettito era una quota
+  // fissa del PIL (43,8%) spostata appena da fiscalPressureIndex, con un minimo del 25% e un
+  // adeguamento lentissimo (1,2% a settimana): con IRPEF, IVA e IRES a zero lo Stato incassava ancora
+  // centinaia di miliardi. Ora ogni imposta porta la sua parte reale di gettito (IRPEF circa 10% del
+  // PIL, IVA 6,8%, IRES 2,6%), proporzionale all'aliquota: a zero non incassa nulla. Oltre il doppio
+  // dell'aliquota di partenza rende sempre meno (evasione, fuga di capitali, meno attività). Contributi
+  // sociali, accise e altre entrate (circa 24% del PIL) non dipendono da queste aliquote.
+  var FISCAL_GETTITO = { irpef: 0.1007, iva: 0.0679, ires: 0.0263, altre: 0.2431, patrimonialePunto: 0.012 };
+  function fiscalRateYield(x) { return x <= 1 ? x * (1 + 0.15 * (1 - x)) : Math.max(0, x * (1 - 0.3 * (x - 1))); }
+  function fiscalRevenueShare(rates) {
+    var base = freshFiscalPolicy(), fp = rates || state.fiscalPolicy;
+    if (!fp || state.currencyAbolished) return 0.438;
+    var avg = function (a) { return a.reduce(function (s, br) { return s + (+br.aliquota || 0); }, 0) / a.length; };
+    var pat = +fp.patrimoniale || 0;
+    return FISCAL_GETTITO.altre +
+      FISCAL_GETTITO.irpef * fiscalRateYield(avg(fp.irpef) / avg(base.irpef)) +
+      FISCAL_GETTITO.iva * fiscalRateYield((+fp.ivaOrdinaria || 0) / base.ivaOrdinaria) +
+      FISCAL_GETTITO.ires * fiscalRateYield((+fp.ires || 0) / base.ires) +
+      FISCAL_GETTITO.patrimonialePunto * pat * Math.max(0, 1 - 0.08 * pat);
+  }
+  // gettito annuo a cui tendono le entrate con queste aliquote (miliardi)
+  function fiscalRevenueTarget(rates) {
+    var cp = state.countryProfile || {}, econSignal = ((cp.economia || 5) + (cp.pil || 5)) / 2 - 5;
+    return (state.pilMld || BILANCIO_PIL_BASE) * clamp(fiscalRevenueShare(rates) + econSignal * 0.004, 0.12, 0.65);
+  }
   // Prima ogni aliquota si spostava di un punto alla volta, un solo campo a settimana: realistico per
   // un piccolo aggiustamento, assurdo per una vera manovra fiscale, che nella realtà tocca insieme più
   // aliquote in un solo provvedimento. Ora tutti i campi si modificano liberamente nel modulo e si
@@ -4119,6 +4145,27 @@
     fp.ivaOrdinaria = clamp(fp.ivaOrdinaria + dir * magnitude * 0.4, FISCAL_BOUNDS.iva[0], FISCAL_BOUNDS.iva[1]);
     if (pos <= -1.5) fp.patrimoniale = clamp(fp.patrimoniale + magnitude * 0.3, FISCAL_BOUNDS.patrimoniale[0], FISCAL_BOUNDS.patrimoniale[1]);
   }
+  function fiscalPreviewText(rates) {
+    var b = state.bilancioStato; if (!b) return "";
+    var tgt = fiscalRevenueTarget(rates), u = usciteTotali(), saldo = tgt - u;
+    return "Con queste aliquote le entrate tendono a <b>" + fmtEuroMld(tgt) + "</b> l'anno (oggi " + fmtEuroMld(b.entrate) + "), con un " +
+      (saldo >= 0 ? "avanzo" : "disavanzo") + " di circa " + fmtEuroMld(Math.abs(saldo)) + " sulle uscite attuali. Il gettito si adegua nel giro di qualche mese." +
+      (saldo > 0 ? " Metà dell'avanzo si aggiunge al tesoretto della manovra di bilancio." : "");
+  }
+  function fiscalRatesFromInputs(root) {
+    var fp = state.fiscalPolicy, r = { irpef: fp.irpef.map(function (br) { return { aliquota: br.aliquota }; }), ivaOrdinaria: fp.ivaOrdinaria, ires: fp.ires, patrimoniale: fp.patrimoniale };
+    root.querySelectorAll("[data-fiscal-input]").forEach(function (inp) {
+      var k = inp.getAttribute("data-fiscal-input"), v = parseFloat(inp.value); if (!isFinite(v)) return;
+      if (k.indexOf("irpef_") === 0) { var i = +k.slice(6); if (r.irpef[i]) r.irpef[i].aliquota = clamp(v, 0, 70); }
+      else if (k === "iva") r.ivaOrdinaria = clamp(v, 0, 27); else if (k === "ires") r.ires = clamp(v, 0, 50); else if (k === "patrimoniale") r.patrimoniale = clamp(v, 0, 5);
+    });
+    return r;
+  }
+  document.addEventListener("input", function (e) {
+    var t = e.target; if (!t || !t.closest || !t.closest("[data-fiscal-input]")) return;
+    var sec = t.closest("section") || document, pv = sec.querySelector("[data-fiscal-preview]");
+    if (pv) pv.innerHTML = fiscalPreviewText(fiscalRatesFromInputs(sec));
+  });
   function renderFiscalPolicyPanel() {
     var p = state.player;
     if (!p) return "";
@@ -4144,7 +4191,8 @@
     html += field("IVA ordinaria", fp.ivaOrdinaria, "iva");
     html += field("IRES sulle imprese", fp.ires, "ires");
     html += field("Imposta patrimoniale", fp.patrimoniale, "patrimoniale");
-    html += '</div><button type="button" class="staff-btn hire" id="save-fiscal-btn"' + (onCooldown ? " disabled" : "") + '>Salva la manovra fiscale</button></details></section>';
+    html += '</div><p class="ci-hint" data-fiscal-preview>' + fiscalPreviewText(fp) + "</p>";
+    html += '<button type="button" class="staff-btn hire" id="save-fiscal-btn"' + (onCooldown ? " disabled" : "") + '>Salva la manovra fiscale</button></details></section>';
     return html;
   }
   // ---------- Misure di Bilancio: due decreti per abbassare deficit e debito senza toccare le tasse ----------
@@ -4680,7 +4728,13 @@
   }
   // Quanto "tesoretto" discrezionale c'è ogni anno da stanziare: una quota fissa della spesa pubblica
   // annua del Bilancio dello Stato, in miliardi di euro.
-  function budgetPoolTotal() { return Math.round(state.bilancioStato.uscite * 0.15); } // sulla spesa strutturale, non sulle una tantum
+  function budgetPoolBase() { return Math.round(state.bilancioStato.uscite * 0.15); } // sulla spesa strutturale, non sulle una tantum
+  // Segnalato da un giocatore: con centinaia di miliardi di avanzo il tesoretto restava il 15% della
+  // spesa e l'avanzo non si poteva usare. Ora metà dell'avanzo dell'anno si aggiunge al tesoretto: si
+  // può stanziare (o lasciare a ridurre il debito). Il risparmio che abbassa la spesa resta calcolato
+  // solo sulla parte ordinaria, l'avanzo non speso è già risparmio di suo.
+  function budgetAvanzoBonus() { var b = state.bilancioStato; return b ? Math.max(0, Math.round((b.entrate - usciteTotali()) * 0.5)) : 0; }
+  function budgetPoolTotal() { return budgetPoolBase() + budgetAvanzoBonus(); }
   // Peso relativo di ciascuna categoria per l'auto-stanziamento della CPU, in base all'ideologia di chi
   // guida davvero il governo in quel momento (vedi currentGoverningFamilyId). Le famiglie non elencate
   // usano pesi neutri (1 su tutto).
@@ -4820,7 +4874,7 @@
     // spendere una parte del tesoretto discrezionale è una vera scelta di prudenza fiscale, non il
     // nulla: conta ora come un risparmio reale, esattamente come un taglio esplicito (ma senza il
     // contraccolpo narrativo su un settore specifico, perché non è un taglio mirato a nulla).
-    var residuo = Math.max(0, budgetPoolTotal() - totalAllocated + totalCut);
+    var residuo = Math.max(0, Math.min(budgetPoolBase(), budgetPoolTotal() - totalAllocated + totalCut));
     var netBudgetImpact = totalAllocated - totalCut - residuo;
     // il tesoretto è una decisione annuale: stanziamenti, tagli e risparmi pesano su quest'anno e poi scadono
     spesaUnaTantum(netBudgetImpact);
@@ -51120,6 +51174,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "17 dicembre 2026", m: "partito", t: "Le tasse contano davvero sulle entrate", x: "Il gettito ora dipende dalle aliquote: IRPEF, IVA e IRES a zero tolgono circa 400 miliardi di entrate in pochi mesi, mentre tasse troppo alte rendono sempre meno. Nel pannello Politica Fiscale vedi subito le entrate previste prima di salvare. Metà dell'avanzo di bilancio si aggiunge al tesoretto della manovra e si può stanziare." },
     { d: "16 dicembre 2026", m: "partito", t: "Legge di Bilancio: voto in Parlamento, emendamenti e servizi pubblici", x: "La manovra ora ha un vero iter in Parlamento, con la scadenza del 31 dicembre. In autunno si apre la sessione di bilancio: chi guida il governo presenta la manovra alle Camere, i gruppi depositano emendamenti (quanto e a quale voce, con quale copertura) e il governo li accoglie o li respinge. Poi c'è il voto finale alla Camera, gruppo per gruppo, con chi ha votato contro e perché. Se sei Presidente del Consiglio decidi tu sugli emendamenti: respingere quello di un alleato può costarti il suo voto. Se non governi puoi proporre un emendamento del tuo gruppo e votare la manovra. Se passa entra in vigore il 1° gennaio, se no scatta l'esercizio provvisorio. Ogni anno si riparte da una bozza vuota (corretto: prima i cursori restavano quelli dell'anno prima). Nuovi Servizi pubblici, proposti da un giocatore: pensioni, sanità, scuola, università, strade, ferrovie e trasporto locale si possono potenziare, tagliare, privatizzare o abolire, con anziani, giovani, famiglie, lavoratori e imprese che reagiscono in modo diverso. Infine, nelle modifiche di legge ora si vede chi ha votato contro e perché non sono passate." },
     { d: "16 dicembre 2026", m: "partito", t: "Niente ultimatum della coalizione senza seggi", x: "Corretto un problema segnalato da un giocatore: gli alleati mandavano ultimatum sul patto di coalizione anche a un partito senza nemmeno un seggio in Parlamento. Ora il patto di coalizione nasce solo quando entri in Parlamento; se l'avevi già, resta sospeso finché non hai seggi (niente ultimatum né vertici, rapporti fermi), e le scadenze delle linee rosse ripartono con almeno 12 settimane di margine quando entri in Aula." },
     { d: "15 dicembre 2026", m: "partito", t: "Programma Spaziale: l'esito arriva sempre", x: "Corretto un bug per cui la missione spaziale in corso poteva non concludersi mai, con il conto alla rovescia che andava sotto zero (\"tra -162 settimane\"). Ora l'esito arriva al massimo una settimana dopo la data prevista, anche nelle partite già in corso." },
@@ -67238,7 +67293,7 @@
     if (blPremier()) { if (!blDraft) blDraft = Object.assign({}, state.budgetAllocations || {}); return blDraft; }
     return blCpuPreview();
   }
-  function blTotals(al) { var a = 0, c = 0; Object.keys(al).forEach(function (k) { var v = +al[k] || 0; if (v > 0) a += v; else c -= v; }); var pool = budgetPoolTotal(); return { pool: pool, alloc: a, cut: c, residuo: Math.max(0, pool - a + c), over: Math.max(0, a - pool - c) }; }
+  function blTotals(al) { var a = 0, c = 0; Object.keys(al).forEach(function (k) { var v = +al[k] || 0; if (v > 0) a += v; else c -= v; }); var pool = budgetPoolTotal(); return { pool: pool, alloc: a, cut: c, residuo: Math.max(0, Math.min(budgetPoolBase(), pool - a + c)), over: Math.max(0, a - pool - c) }; }
   function blProjection(t) {
     var b = bilancioEnsure(), pil = state.pilMld || BILANCIO_PIL_BASE;
     var net = Math.min(t.alloc, t.pool + t.cut) - t.cut - t.residuo;
@@ -67281,7 +67336,7 @@
     var p = state.player, prem = blPremier() && bvEditable(), premLock = blPremier() && !prem, al = blAlloc(), t = blTotals(al), pr = blProjection(t), pool = t.pool;
     var lo = -Math.round(pool * 0.04), hi = Math.round(pool * 0.2);
     var who = prem ? "Sei a Palazzo Chigi: la manovra la scrivi tu." : premLock ? "La manovra è stata presentata alle Camere: i cursori restano bloccati durante l'esame e il voto." : (p && p.parliamentRole === "governo" ? "Sei in maggioranza, ma la manovra la scrive chi guida il governo (" + govEntityLabel() + ")." : "Sei all'opposizione: puoi consultare la manovra, non modificarla.");
-    var h = '<div class="bl-man" data-bl-man data-bl-pool="' + pool + '"><div class="bl-mh"><div><p class="ts-eyebrow">La manovra · tesoretto discrezionale</p><strong>' + blMld(pool) + "</strong> <span class=\"pl-h\">da decidere entro " + blWeeksLeft() + " settimane</span></div><span class=\"chip " + (prem ? "good" : "neutral") + '">' + (prem ? "✏️ Modificabile" : "👁️ Sola lettura") + "</span></div>" +
+    var h = '<div class="bl-man" data-bl-man data-bl-pool="' + pool + '"><div class="bl-mh"><div><p class="ts-eyebrow">La manovra · tesoretto discrezionale</p><strong>' + blMld(pool) + "</strong> <span class=\"pl-h\">da decidere entro " + blWeeksLeft() + " settimane" + (budgetAvanzoBonus() >= 1 ? " · di cui " + blMld(budgetAvanzoBonus()) + " dall'avanzo" : "") + "</span></div><span class=\"chip " + (prem ? "good" : "neutral") + '">' + (prem ? "✏️ Modificabile" : "👁️ Sola lettura") + "</span></div>" +
       '<p class="ci-hint">' + who + (prem ? " Sposta i cursori: a destra si stanzia, a sinistra si taglia. Quello che non stanzi è risparmio e abbassa il deficit; stanziare più del tesoretto (più i tagli) non si può: l'eccesso viene riproporzionato." : " Qui sotto " + (state.budgetAllocations && Object.keys(state.budgetAllocations).length && !prem ? "le scelte" : "le intenzioni stimate") + " del governo, in base alla sua linea politica: le decide a fine anno.") + "</p>" +
       '<div class="bl-res"><div class="bl-rb"><span class="a" data-bl-bar="a" style="width:' + clamp(t.alloc / (pool + t.cut || 1) * 100, 0, 100).toFixed(1) + '%"></span></div><div class="bl-rl"><span>Stanziato <b data-bl-v="a">' + blMld(t.alloc) + '</b></span><span>Tagli <b data-bl-v="c">' + blMld(t.cut) + '</b></span><span>Risparmio <b data-bl-v="r">' + blMld(t.residuo) + '</b></span></div>' +
       '<p class="bl-proj" data-bl-proj>Deficit/PIL oggi <b>' + fmt1(pr.now).replace(".", ",") + "%</b> → con questa manovra, a fine anno <b class=\"" + (pr.next > 3 ? "bad" : "ok") + '">' + fmt1(pr.next).replace(".", ",") + "%</b>" + (pr.next > 3 ? " · sopra il limite europeo" : "") + '</p><p class="bl-over" data-bl-over' + (t.over > 0 ? "" : " hidden") + ">⚠️ Stai stanziando " + blMld(t.over) + " oltre il disponibile: verrà riproporzionato.</p></div>";
