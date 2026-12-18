@@ -51243,6 +51243,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "18 dicembre 2026", m: "partito", t: "Proposte ferme in attesa: corretto", x: "Segnalato da un giocatore: legge elettorale, modifica di legge e proposta di legge potevano restare «in attesa di responso» per più di 100 settimane, bloccando le nuove proposte. L'esito arrivava solo nelle settimane senza altri eventi. Ora, passate 2 settimane dalla data prevista, il voto in Aula prende il posto del dossier della settimana; se la settimana è occupata, dopo 6 settimane di ritardo il voto si chiude comunque e lo trovi nel registro. Nelle partite già salvate le proposte bloccate si sbloccano alla prossima settimana." },
     { d: "17 dicembre 2026", m: "partito", t: "Alleanze: il tavolo della trattativa", x: "Invitare un partito o una coalizione ora apre una trattativa vera: chi guida la coalizione (tu, loro o le primarie), quanti ministeri prometti in caso di vittoria, le loro richieste per il programma da accettare o respingere, la linea rossa e un contributo alla campagna. Vedi in diretta la probabilità di un sì e da cosa dipende. Le condizioni firmate contano: i punti entrano nel patto di coalizione, i ministeri vanno dati quando andate al governo e la guida promessa va rispettata, altrimenti gli alleati se lo ricordano." },
     { d: "17 dicembre 2026", m: "presidente", t: "Dal Quirinale puoi guidare anche il Governo", x: "Nella scheda Governo puoi proporre un patto al Presidente del Consiglio (servono rapporti con il Governo di almeno 45/100). Se accetta, guidi tu la linea del Governo: aliquote fiscali, Legge di Bilancio con emendamenti e voto, misure di bilancio, e ogni settimana una direttiva tra dieci temi (crescita, lavoro, sanità, scuola, casa, sicurezza, energia, trasporti, giustizia, immigrazione). Il prezzo: prestigio e rapporti con il Parlamento calano e il tuo gradimento segue quello del Governo. Se cambia il premier il patto decade; puoi anche restituire l'autonomia quando vuoi." },
     { d: "17 dicembre 2026", m: "partito", t: "Più tasse da toccare: IVA ridotte, accise, addizionali e bolli", x: "Nel pannello Politica Fiscale ci sono ora IVA ridotta e minima, accise su carburanti, tabacchi e alcolici, addizionali IRPEF, bollo auto e bollo sul conto corrente, ognuna con il suo gettito reale ed effetti su felicità, salute e ambiente. Il pulsante «Allinea alla media UE» compila i valori europei indicativi. Le manovre fiscali si possono fare ogni 10 settimane invece di 15." },
@@ -68404,6 +68405,50 @@
       save(); render();
     }
   }, true);
+
+  // ---------- Proposte ferme: l'esito arriva comunque ----------
+  // Segnalato da un giocatore: «è più di 100 settimane che legge elettorale, modifica di legge e proposta
+  // di legge sono in attesa di responso, e non posso fare altre proposte». Gli esiti si decidono in fondo
+  // alla lunga catena di eventi della settimana: quando un evento precedente occupava la settimana (e con
+  // tanti eventi capitava quasi sempre) il voto in Aula non arrivava mai, e la proposta bloccava le nuove.
+  // Ora, passate 2 settimane dalla data prevista, l'esito prende il posto del dossier ordinario della
+  // settimana; se anche quello è occupato da un evento, dopo 6 settimane di ritardo il voto si chiude
+  // comunque e l'esito finisce nel registro e nelle notizie.
+  var PEND_LIST = [
+    ["pendingMozione", function () { return resolveMozioneIfDue(); }, "Mozione"],
+    ["pendingLegge", function () { return resolveLeggeIfDue(); }, "Proposta di legge"],
+    ["pendingElectoralLaw", function () { return resolveElectoralLawIfDue(); }, "Legge elettorale"],
+    ["pendingAmendment", function () { return resolveAmendmentIfDue(); }, "Modifica di legge"]
+  ];
+  function pendStripHtml(s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); }
+  function pendSweep() {
+    var p = state.player;
+    if (!p || state.mode === "president" || state.phase !== "building") return;
+    var free = state.currentDossierId !== "ai_dynamic";
+    for (var i = 0; i < PEND_LIST.length; i++) {
+      var f = PEND_LIST[i][0], pend = p[f];
+      if (!pend || typeof pend.resolveTurn !== "number") continue;
+      var late = state.turn - pend.resolveTurn;
+      if (late < 2) continue;
+      if (!free && late < 6) continue;
+      var d = PEND_LIST[i][1]();
+      if (!d) continue; // allungo burocratico appena estratto: riproverà alla nuova data
+      if (free) { state.aiDynamicDossier = d; state.currentDossierId = "ai_dynamic"; free = false; }
+      else {
+        var text = pendStripHtml(d.brief || d.title);
+        state.log.unshift({ week: state.turn, title: d.title || PEND_LIST[i][2], choiceLabel: "Esito in Aula", result: text, headlines: [], type: "legge", cat: PEND_LIST[i][2] });
+        if (!state.worldNews) state.worldNews = [];
+        state.worldNews.unshift({ cat: PEND_LIST[i][2], text: (d.eyebrow ? d.eyebrow + ": " : "") + (d.title || "") });
+        if (state.worldNews.length > 6) state.worldNews.length = 6;
+      }
+    }
+  }
+  var pendOrigAdvance = advanceTurnLogic;
+  advanceTurnLogic = async function () {
+    var r = await pendOrigAdvance.apply(this, arguments);
+    try { pendSweep(); } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
