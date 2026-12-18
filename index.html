@@ -4218,6 +4218,7 @@
     set("iva", FISCAL_EU_MAIN.iva); set("ires", FISCAL_EU_MAIN.ires);
     FISCAL_EXTRA.forEach(function (x) { if (x.eu != null) set(x.k, x.eu); });
     var pv = sec.querySelector("[data-fiscal-preview]"); if (pv) pv.innerHTML = fiscalPreviewText(fiscalRatesFromInputs(sec));
+    if (typeof fxRefresh === "function") fxRefresh(sec);
     showSaveStatus("Valori portati alla media europea indicativa: controlla le entrate previste e salva la manovra per applicarli.", false);
   });
   document.addEventListener("input", function (e) {
@@ -4225,6 +4226,37 @@
     var sec = t.closest("section") || document, pv = sec.querySelector("[data-fiscal-preview]");
     if (pv) pv.innerHTML = fiscalPreviewText(fiscalRatesFromInputs(sec));
   });
+  // Ridisegnato nello stile del Bilancio dello Stato: cruscotto con entrate e saldo previsti che si
+  // aggiornano mentre si scrive, voci raggruppate con stepper −/+ e una barra che mostra dove sta
+  // l'aliquota rispetto al valore di partenza (Italia) e alla media europea.
+  function fxItems(fp) {
+    var base = freshFiscalPolicy(), out = [];
+    var irl = function (i) { return i === fp.irpef.length - 1 ? "IRPEF oltre " + fmtEuro(fp.irpef[i - 1].soglia) : "IRPEF fino a " + fmtEuro(fp.irpef[i].soglia); };
+    fp.irpef.forEach(function (br, i) { out.push({ g: "Redditi e imprese", k: "irpef_" + i, label: irl(i), v: br.aliquota, step: 0.5, max: 70, u: "%", base: base.irpef[i].aliquota, eu: null }); });
+    out.push({ g: "Redditi e imprese", k: "ires", label: "IRES sulle imprese", v: fp.ires, step: 0.5, max: 50, u: "%", base: base.ires, eu: FISCAL_EU_MAIN.ires });
+    out.push({ g: "Redditi e imprese", k: "patrimoniale", label: "Imposta patrimoniale", v: fp.patrimoniale, step: 0.1, max: 5, u: "%", base: base.patrimoniale, eu: null });
+    out.push({ g: "IVA", k: "iva", label: "IVA ordinaria", v: fp.ivaOrdinaria, step: 0.5, max: 27, u: "%", base: base.ivaOrdinaria, eu: FISCAL_EU_MAIN.iva });
+    var shortU = { "cent/litro": "¢/l", "% del prezzo": "%", "€/ettolitro anidro": "€/hl", "€ l'anno": "€" };
+    FISCAL_EXTRA.forEach(function (x) { out.push({ g: x.g, k: x.k, label: x.label, v: fp[x.k], step: x.step, max: x.max, u: shortU[x.u] || x.u, base: base[x.k], eu: x.eu }); });
+    return out;
+  }
+  var FX_GROUP_ICON = { "Redditi e imprese": "🏦", "IVA": "🧾", "Accise": "⛽", "Tributi locali e bolli": "🏘️" };
+  function fxNum(it, v) { return it.step < 1 ? fmt1(v).replace(".", ",") : String(Math.round(v)); }
+  function fxPct(it, v) { return clamp(v / (it.max || 1) * 100, 0, 100).toFixed(1); }
+  function fxKpis(rates) {
+    var b = state.bilancioStato; if (!b) return null;
+    var tgt = fiscalRevenueTarget(rates), cur = fiscalRevenueTarget(state.fiscalPolicy), u = usciteTotali();
+    return { now: b.entrate, tgt: tgt, saldo: tgt - u, delta: tgt - cur };
+  }
+  function fxKpiHtml(k) {
+    if (!k) return "";
+    var sg = function (v) { return (v >= 0 ? "+" : "−") + fmtEuroMld(Math.round(Math.abs(v) * 10) / 10); };
+    return '<div class="bl-kpis fx-kpis">' +
+      '<div class="bl-k"><span>Entrate oggi</span><b>' + fmtEuroMld(Math.round(k.now * 10) / 10) + "</b></div>" +
+      '<div class="bl-k"><span>Entrate con queste aliquote</span><b data-fx-k="tgt">' + fmtEuroMld(Math.round(k.tgt * 10) / 10) + "</b></div>" +
+      '<div class="bl-k ' + (k.delta >= 0 ? "good" : "bad") + '" data-fx-kc="delta"><span>Gettito rispetto a oggi</span><b data-fx-k="delta">' + sg(k.delta) + "</b></div>" +
+      '<div class="bl-k ' + (k.saldo >= 0 ? "good" : "bad") + '" data-fx-kc="saldo"><span>Saldo previsto</span><b data-fx-k="saldo">' + sg(k.saldo) + "</b></div></div>";
+  }
   function renderFiscalPolicyPanel() {
     var p = state.player;
     if (!p) return "";
@@ -4234,35 +4266,82 @@
     }
     if (p.parliamentRole !== "governo") return "";
     var fp = fiscalExtraEnsure(state.fiscalPolicy);
-    var cd = (state.fiscalCooldownTurn || 0) - state.turn;
-    var onCooldown = cd > 0;
-    var html = '<section aria-label="Politica Fiscale"><details class="log"><summary>Politica Fiscale<span>▾</span></summary>' +
-      '<p class="ci-hint">Modifica liberamente le aliquote qui sotto e salva tutte le modifiche insieme, in un\'unica manovra: l\'effetto sul gettito e sulla salute delle imprese è continuo nel tempo. Le aliquote si muovono anche da sole quando il Parlamento approva mozioni o leggi a tema fiscale.' +
-      (onCooldown ? " Prossima manovra possibile tra " + cd + " settiman" + (cd === 1 ? "a" : "e") + "." : "") + '</p><div class="stat-grid">';
-    function field(label, val, key) {
-      return '<div class="stat-tile"><div class="label">' + label + '</div><div class="row">' +
-        '<input type="number" step="0.1" min="0" class="fiscal-input" data-fiscal-input="' + key + '" value="' + fmt1(val) + '"' + (onCooldown ? " disabled" : "") + '>%</div></div>';
-    }
-    fp.irpef.forEach(function (br, i) {
-      var label = i === fp.irpef.length - 1 ? "IRPEF oltre " + fmtEuro(fp.irpef[i - 1].soglia) : "IRPEF fino a " + fmtEuro(br.soglia);
-      html += field(label, br.aliquota, "irpef_" + i);
+    var cd = (state.fiscalCooldownTurn || 0) - state.turn, onCooldown = cd > 0, dis = onCooldown ? " disabled" : "";
+    var items = fxItems(fp), groups = [];
+    items.forEach(function (it) { if (groups.indexOf(it.g) === -1) groups.push(it.g); });
+    var html = '<section aria-label="Politica Fiscale" class="fx-wrap"><details class="log fx-det"><summary>💶 Politica Fiscale<span>▾</span></summary>' +
+      '<p class="ci-hint">Muovi le aliquote con − e +, guarda subito cosa succede alle entrate e salva tutto in un\'unica manovra. Il gettito si adegua nel giro di qualche mese.</p>' +
+      (onCooldown ? '<p class="fx-cd">⏳ Prossima manovra fiscale tra <b>' + cd + " settiman" + (cd === 1 ? "a" : "e") + "</b></p>" : "") +
+      fxKpiHtml(fxKpis(fp)) +
+      '<div class="fx-legend"><span><i class="fx-mk base"></i>Italia a inizio partita</span><span><i class="fx-mk eu"></i>Media UE (indicativa)</span></div>';
+    groups.forEach(function (g) {
+      html += '<div class="fx-g"><p class="fx-gt">' + (FX_GROUP_ICON[g] || "•") + " " + g + "</p>";
+      items.filter(function (it) { return it.g === g; }).forEach(function (it) {
+        var ref = "partenza " + fxNum(it, it.base) + (it.eu != null ? " · UE ~" + fxNum(it, it.eu) : "");
+        html += '<div class="fx-r" data-fx-row="' + it.k + '" data-fx-base="' + it.base + '" data-fx-max="' + it.max + '" data-fx-stepv="' + it.step + '">' +
+          '<div class="fx-rl"><span class="fx-n">' + it.label + '</span><span class="fx-ref">' + ref + "</span></div>" +
+          '<div class="fx-st"><button type="button" class="fx-b" data-fx-step="' + it.k + ':-1"' + dis + ' aria-label="Diminuisci">−</button>' +
+          '<input type="number" step="' + it.step + '" min="0" max="' + it.max + '" class="fiscal-input fx-in" data-fiscal-input="' + it.k + '" value="' + (it.step < 1 ? fmt1(it.v) : Math.round(it.v)) + '"' + dis + ">" +
+          '<button type="button" class="fx-b" data-fx-step="' + it.k + ':1"' + dis + ' aria-label="Aumenta">+</button><span class="fx-u">' + it.u + "</span></div>" +
+          '<div class="fx-bar"><span class="fx-fill" style="width:' + fxPct(it, it.v) + '%"></span><i class="fx-mk base" style="left:' + fxPct(it, it.base) + '%"></i>' +
+          (it.eu != null ? '<i class="fx-mk eu" style="left:' + fxPct(it, it.eu) + '%"></i>' : "") + "</div></div>";
+      });
+      html += "</div>";
     });
-    html += field("IVA ordinaria", fp.ivaOrdinaria, "iva");
-    html += field("IRES sulle imprese", fp.ires, "ires");
-    html += field("Imposta patrimoniale", fp.patrimoniale, "patrimoniale");
-    var lastG = "";
-    FISCAL_EXTRA.forEach(function (x) {
-      if (x.g !== lastG) { html += '</div><p class="fiscal-group">' + x.g + '</p><div class="stat-grid">'; lastG = x.g; }
-      html += '<div class="stat-tile"><div class="label">' + x.label + '</div><div class="row">' +
-        '<input type="number" step="' + x.step + '" min="0" max="' + x.max + '" class="fiscal-input" data-fiscal-input="' + x.k + '" value="' + (x.step < 1 ? fmt1(fp[x.k]) : Math.round(fp[x.k])) + '"' + (onCooldown ? " disabled" : "") + '><span class="fiscal-u">' + x.u + "</span></div>" +
-        (x.eu != null ? '<div class="fiscal-eu">media UE ~' + fiscalExtraFmt(x, x.eu) + "</div>" : "") + "</div>";
-    });
-    html += '</div><button type="button" class="save-bar-btn" data-fiscal-eu' + (onCooldown ? " disabled" : "") + '>Allinea alla media UE</button>' +
-      '<p class="ci-hint">Porta IVA, IRES, IVA ridotte e accise ai valori medi europei (indicativi): i campi si compilano, poi controlli le entrate previste e salvi. IVA ordinaria UE ~' + fmt1(FISCAL_EU_MAIN.iva).replace(".", ",") + "%, IRES ~" + fmt1(FISCAL_EU_MAIN.ires).replace(".", ",") + "%.</p>";
-    html += '<p class="ci-hint" data-fiscal-preview>' + fiscalPreviewText(fp) + "</p>";
-    html += '<button type="button" class="staff-btn hire" id="save-fiscal-btn"' + (onCooldown ? " disabled" : "") + '>Salva la manovra fiscale</button></details></section>';
+    html += '<p class="ci-hint fx-prev" data-fiscal-preview>' + fiscalPreviewText(fp) + "</p>" +
+      '<div class="fx-act"><button type="button" class="pl-send" id="save-fiscal-btn"' + dis + '>Salva la manovra fiscale</button><button type="button" class="save-bar-btn" data-fiscal-eu' + dis + ">🇪🇺 Allinea alla media UE</button></div>" +
+      '<p class="ci-hint">«Allinea alla media UE» porta IVA, IRES, IVA ridotte e accise ai valori europei indicativi: i campi si compilano, poi controlli e salvi.</p></details></section>';
     return html;
   }
+  function fxRefresh(sec) {
+    if (!sec) return;
+    sec.querySelectorAll("[data-fx-row]").forEach(function (row) {
+      var inp = row.querySelector("[data-fiscal-input]"), v = parseFloat(inp && inp.value), max = +row.getAttribute("data-fx-max") || 1, base = +row.getAttribute("data-fx-base");
+      if (!isFinite(v)) return;
+      var fill = row.querySelector(".fx-fill"); if (fill) fill.style.width = clamp(v / max * 100, 0, 100).toFixed(1) + "%";
+      row.classList.toggle("chg", Math.abs(v - (+inp.defaultValue)) > 1e-9);
+      row.classList.toggle("up", v > base + 1e-9); row.classList.toggle("down", v < base - 1e-9);
+    });
+    var k = fxKpis(fiscalRatesFromInputs(sec)); if (!k) return;
+    var sg = function (v) { return (v >= 0 ? "+" : "−") + fmtEuroMld(Math.round(Math.abs(v) * 10) / 10); };
+    var set = function (n, t) { var e = sec.querySelector('[data-fx-k="' + n + '"]'); if (e && e.textContent !== t) { e.textContent = t; e.classList.remove("fx-pop"); void e.offsetWidth; e.classList.add("fx-pop"); } };
+    set("tgt", fmtEuroMld(Math.round(k.tgt * 10) / 10)); set("delta", sg(k.delta)); set("saldo", sg(k.saldo));
+    ["delta", "saldo"].forEach(function (n) { var c = sec.querySelector('[data-fx-kc="' + n + '"]'); if (c) { c.classList.toggle("good", k[n] >= 0); c.classList.toggle("bad", k[n] < 0); } });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-fx-step]"); if (!b || b.disabled) return;
+    var kv = b.getAttribute("data-fx-step").split(":"), row = b.closest("[data-fx-row]"), inp = row && row.querySelector("[data-fiscal-input]"); if (!inp) return;
+    var st = +row.getAttribute("data-fx-stepv") || 1, max = +row.getAttribute("data-fx-max") || 100, v = parseFloat(inp.value) || 0;
+    v = clamp(Math.round((v + st * +kv[1]) / st) * st, 0, max);
+    inp.value = st < 1 ? fmt1(v) : String(Math.round(v));
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  document.addEventListener("input", function (e) {
+    var t = e.target; if (!t || !t.closest || !t.closest("[data-fiscal-input]")) return;
+    fxRefresh(t.closest("section"));
+  });
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = ".fx-wrap .fx-det{border-radius:18px;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,transparent),transparent 40%)}" +
+      ".fx-kpis{margin:.4rem 0 .5rem}.fx-cd{display:inline-block;margin:.2rem 0 .5rem;padding:.3rem .7rem;border-radius:99px;background:var(--warning-soft,rgba(255,184,77,.16));color:var(--warning,#ffb84d);font-size:.8rem}" +
+      ".fx-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.72rem;opacity:.75;margin:.2rem 0 .4rem}.fx-legend span{display:inline-flex;align-items:center;gap:.35rem}.fx-legend .fx-mk{position:static;transform:none;height:10px}" +
+      ".fx-g{border:1px solid var(--border);border-radius:14px;padding:.4rem .6rem .2rem;margin:.5rem 0}.fx-gt{margin:.2rem 0 .3rem;font-weight:700;font-size:.85rem;letter-spacing:.02em}" +
+      ".fx-r{display:grid;grid-template-columns:1fr auto;gap:.15rem .6rem;align-items:center;padding:.45rem 0;border-top:1px solid var(--border);transition:background .25s}.fx-g .fx-r:first-of-type{border-top:0}" +
+      ".fx-r.chg{background:linear-gradient(90deg,var(--accent-soft,rgba(139,123,255,.18)),transparent 70%);border-radius:8px}" +
+      ".fx-rl{display:grid;min-width:0}.fx-n{font-size:.86rem;line-height:1.25}.fx-ref{font-size:.7rem;opacity:.6}" +
+      ".fx-st{display:flex;align-items:center;gap:.25rem}.fx-b{width:30px;height:30px;border-radius:9px;border:1px solid var(--border-strong,rgba(255,255,255,.16));background:transparent;color:inherit;font:inherit;font-size:1.05rem;line-height:1;cursor:pointer;transition:transform .12s,background .2s}" +
+      ".fx-b:hover{background:var(--accent-soft,rgba(139,123,255,.18))}.fx-b:active{transform:scale(.9)}.fx-b[disabled]{opacity:.35;cursor:default}" +
+      ".fx-in.fiscal-input{width:4.4rem;text-align:center;-moz-appearance:textfield;font-variant-numeric:tabular-nums}.fx-in::-webkit-outer-spin-button,.fx-in::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}" +
+      ".fx-u{font-size:.72rem;opacity:.7;width:1.9rem;line-height:1.1}" +
+      ".fx-bar{grid-column:1/-1;position:relative;height:6px;border-radius:4px;background:rgba(127,127,127,.15);margin-top:.15rem}" +
+      ".fx-fill{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--accent),var(--accent-2,#5ee6d6));transition:width .35s cubic-bezier(.2,.8,.2,1)}" +
+      ".fx-r.up .fx-fill{background:linear-gradient(90deg,var(--accent),var(--critical,#ff7a7a))}.fx-r.down .fx-fill{background:linear-gradient(90deg,var(--accent),var(--good,#4fe0a8))}" +
+      ".fx-mk{position:absolute;top:-3px;width:2px;height:12px;border-radius:1px;transform:translateX(-1px);display:inline-block}.fx-mk.base{background:#fff;opacity:.9;box-shadow:0 0 0 1px rgba(0,0,0,.35)}.fx-mk.eu{background:#4d8dff}" +
+      ".fx-prev{margin-top:.6rem}.fx-act{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.4rem 0}.fx-act .pl-send{padding:.55rem 1.2rem;font-size:.9rem}" +
+      ".fx-pop{animation:fxPop .45s ease}@keyframes fxPop{0%{transform:scale(1)}40%{transform:scale(1.08)}100%{transform:scale(1)}}" +
+      "@media (prefers-reduced-motion:reduce){.fx-fill{transition:none}.fx-pop{animation:none}}";
+    document.head.appendChild(css);
+  })();
   // ---------- Misure di Bilancio: due decreti per abbassare deficit e debito senza toccare le tasse ----------
   // Richiesto da un giocatore: l'unico modo diretto per intervenire sul deficit era il pannello fiscale
   // (alzare le tasse) o il raro allarme sui conti pubblici (gov_deficit_eccessivo). Mancava uno strumento
@@ -51243,6 +51322,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "18 dicembre 2026", m: "tutte", t: "Nuova grafica per le ultime novità", x: "Politica Fiscale ridisegnata: cruscotto con entrate e saldo previsti che cambiano mentre muovi le aliquote, pulsanti − e + e una barra per ogni imposta con il valore di partenza e la media europea. Nuova grafica anche per la scheda Governo del Quirinale (premier, indicatori e direttive a schede) e per il tavolo delle alleanze (confronto dei pesi e voci della probabilità colorate)." },
     { d: "18 dicembre 2026", m: "partito", t: "Proposte ferme in attesa: corretto", x: "Segnalato da un giocatore: legge elettorale, modifica di legge e proposta di legge potevano restare «in attesa di responso» per più di 100 settimane, bloccando le nuove proposte. L'esito arrivava solo nelle settimane senza altri eventi. Ora, passate 2 settimane dalla data prevista, il voto in Aula prende il posto del dossier della settimana; se la settimana è occupata, dopo 6 settimane di ritardo il voto si chiude comunque e lo trovi nel registro. Nelle partite già salvate le proposte bloccate si sbloccano alla prossima settimana." },
     { d: "17 dicembre 2026", m: "partito", t: "Alleanze: il tavolo della trattativa", x: "Invitare un partito o una coalizione ora apre una trattativa vera: chi guida la coalizione (tu, loro o le primarie), quanti ministeri prometti in caso di vittoria, le loro richieste per il programma da accettare o respingere, la linea rossa e un contributo alla campagna. Vedi in diretta la probabilità di un sì e da cosa dipende. Le condizioni firmate contano: i punti entrano nel patto di coalizione, i ministeri vanno dati quando andate al governo e la guida promessa va rispettata, altrimenti gli alleati se lo ricordano." },
     { d: "17 dicembre 2026", m: "presidente", t: "Dal Quirinale puoi guidare anche il Governo", x: "Nella scheda Governo puoi proporre un patto al Presidente del Consiglio (servono rapporti con il Governo di almeno 45/100). Se accetta, guidi tu la linea del Governo: aliquote fiscali, Legge di Bilancio con emendamenti e voto, misure di bilancio, e ogni settimana una direttiva tra dieci temi (crescita, lavoro, sanità, scuola, casa, sicurezza, energia, trasporti, giustizia, immigrazione). Il prezzo: prestigio e rapporti con il Parlamento calano e il tuo gradimento segue quello del Governo. Se cambia il premier il patto decade; puoi anche restituire l'autonomia quando vuoi." },
@@ -67842,7 +67922,7 @@
     var v = S.vote; if (!v) return "";
     var c = { rows: v.rows, si: v.si, no: v.no, astenuti: v.astenuti };
     return lawTallyHtml(c) + '<details class="log" open style="margin-top:.4rem"><summary>Come hanno votato i gruppi<span>▾</span></summary>' + lawVoteRowsHtml(c, false) +
-      (v.rows.some(function (r) { return r.am; }) ? '<p class="ci-hint" style="margin:.3rem 0 0">' + v.rows.filter(function (r) { return r.am; }).map(function (r) { return r.short + ": emendamento " + r.am; }).join(" · ") + "</p>" : "") + "</details>";
+      (v.rows.some(function (r) { return r.am; }) ? '<p class="ci-hint" style="margin:.4rem .8rem .6rem;overflow-wrap:anywhere">' + v.rows.filter(function (r) { return r.am; }).map(function (r) { return r.short + ": emendamento " + r.am; }).join(" · ") + "</p>" : "") + "</details>";
   }
   function bvIterHtml() {
     var S = bvEnsure(), p = state.player, prem = blPremier(), wl = bvWeeksLeft(), open = bvSessionOpen();
@@ -68047,6 +68127,7 @@
   function chigiPremierName() {
     var ge = state.govEntity || {};
     if (ge.premierName) return ge.premierName;
+    if (ge.memberIds && ge.memberIds[0] === "player" && state.player && state.player.interimLeaderName) return state.player.interimLeaderName;
     var lead = ge.memberIds && ge.memberIds[0] && typeof partyById === "function" ? partyById(ge.memberIds[0]) : null;
     return lead && lead.leader ? lead.leader : "il Presidente del Consiglio";
   }
@@ -68150,28 +68231,59 @@
     } catch (e) { if (window.console) console.error(e); }
     return r;
   };
+  var CHIGI_ICON = { crescita: "📈", lavoro: "👷", sanita: "🏥", scuola: "🎓", casa: "🏠", sicurezza: "🛡️", energia: "⚡", trasporti: "🚆", giustizia: "⚖️", immigrazione: "🧭" };
+  function chigiInitials(n) { return String(n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w.charAt(0).toUpperCase(); }).join(""); }
+  function chigiKpi(label, v, good) {
+    var n = Math.round(v), cls = good === false ? "bad" : n >= 55 ? "good" : n < 40 ? "bad" : "";
+    return '<div class="bl-k ' + cls + '"><span>' + label + "</span><b>" + n + '</b><div class="cg-m"><i style="width:' + clamp(n, 0, 100) + '%"></i></div></div>';
+  }
   function renderPresidentChigiPage() {
     var t = chigiTerm(); ensurePresidentTermFields(t);
-    var ge = state.govEntity || {}, name = chigiPremierName(), cg = typeof state.consensoGoverno === "number" ? Math.round(state.consensoGoverno) : null;
-    var html = '<section aria-label="Palazzo Chigi"><p class="eyebrow">Palazzo Chigi</p><div class="stat-grid">' +
-      '<div class="stat-tile" style="grid-column:1/-1"><div class="label">Presidente del Consiglio</div><div class="row"><span class="value">' + fxEsc(name) + "</span>" + (chigiOn() ? '<span class="chip good">Linea dettata dal Quirinale</span>' : '<span class="chip neutral">Autonomo</span>') + "</div>" +
-      '<p class="ci-hint" style="margin:0.3rem 0 0">' + fxEsc(govEntityLabel()) + (cg !== null ? " · consenso del Governo " + cg + "%" : "") + "</p></div>" +
-      presGauge("Rapporti con il Governo", t.rapporti.governo) + presGauge("Prestigio istituzionale", t.prestigio) + "</div>";
-    if (!chigiOn()) {
-      html += '<p class="ci-hint">Puoi proporre a ' + fxEsc(name) + " un patto: la linea del Governo (fisco, Legge di Bilancio, priorità) la decidi tu dal Quirinale. Serve un buon rapporto con il Governo (almeno 45/100, ora " + Math.round(t.rapporti.governo) + "). Costa prestigio (−8) e rapporti con il Parlamento (−6), e da quel momento il tuo gradimento segue quello del Governo. Se cambia il premier, il patto decade.</p>" +
-        '<div class="option-grid"><button type="button" class="option-card" data-chigi-take><span class="olabel">Proponi il patto a Palazzo Chigi</span><span class="odesc">Guidi anche il Governo</span></button></div></section>';
+    var name = chigiPremierName(), on = chigiOn(), cg = typeof state.consensoGoverno === "number" ? state.consensoGoverno : 50;
+    var html = '<section aria-label="Palazzo Chigi" class="cg-wrap"><p class="ts-eyebrow">Palazzo Chigi</p>' +
+      '<div class="cg-head"><div class="cg-av' + (on ? " on" : "") + '">' + fxEsc(chigiInitials(name)) + '</div><div class="cg-who"><span class="cg-role">Presidente del Consiglio</span><strong>' + fxEsc(name) + "</strong><span class=\"cg-coal\">" + fxEsc(govEntityLabel()) + "</span></div>" +
+      '<span class="chip ' + (on ? "good" : "neutral") + '">' + (on ? "🤝 Linea del Quirinale" : "Autonomo") + "</span></div>" +
+      '<div class="bl-kpis cg-kpis">' + chigiKpi("Rapporti con il Governo", t.rapporti.governo) + chigiKpi("Prestigio istituzionale", t.prestigio) + chigiKpi("Consenso del Governo", cg) + chigiKpi("Tuo gradimento", t.gradimento) + "</div>";
+    if (!on) {
+      var r = t.rapporti.governo, ok = r >= 45;
+      html += '<div class="cg-pact"><p class="cg-pt">Il patto con Palazzo Chigi</p><ul class="cg-list">' +
+        "<li>✅ Decidi tu fisco, Legge di Bilancio e misure di bilancio</li><li>✅ Una direttiva a settimana su dieci temi</li>" +
+        "<li>⚠️ Prestigio −8 e rapporti con il Parlamento −6</li><li>⚠️ Il tuo gradimento segue quello del Governo</li><li>↩️ Decade se cambia il premier</li></ul>" +
+        '<div class="cg-req"><span>Serve un rapporto con il Governo di almeno 45</span><div class="cg-rb"><i style="width:' + clamp(r, 0, 100) + '%" class="' + (ok ? "ok" : "bad") + '"></i><b style="left:45%"></b></div><small>' + Math.round(r) + "/100 · " + (ok ? "il premier può accettare" : "il premier oggi rifiuterebbe") + "</small></div>" +
+        '<div class="fx-act"><button type="button" class="pl-send" data-chigi-take>Proponi il patto a ' + fxEsc(name.split(" ")[0]) + "</button></div></div></section>";
       return html;
     }
     var used = t.chigiDirTurn === state.turn;
-    html += '<p class="ci-hint">Guidi il Governo dalla settimana ' + t.guidaSince + ". Ogni settimana puoi dare <strong>una</strong> direttiva al Presidente del Consiglio, oltre al dossier del Quirinale." + (used ? " <strong>Direttiva di questa settimana già data.</strong>" : "") + "</p>" +
-      '<div class="option-grid">' + CHIGI_DIRECTIVES.map(function (d) {
+    html += '<div class="cg-bar"><span>Guidi il Governo dalla settimana ' + t.guidaSince + " · " + (t.chigiDone || 0) + " direttive date</span>" +
+      '<span class="chip ' + (used ? "neutral" : "good") + '">' + (used ? "Direttiva della settimana data" : "1 direttiva disponibile") + "</span></div>" +
+      '<div class="cg-grid">' + CHIGI_DIRECTIVES.map(function (d) {
         var wait = Math.max(0, ((t.chigiCooldowns || {})[d.id] || 0) - state.turn), dis = used || wait > 0;
-        var fx = Object.keys(d.fx).map(function (m) { var def = COUNTRY_PROFILE_METRICS.filter(function (x) { return x.key === m; })[0]; return (def ? def.label : m) + " ↑"; }).join(", ");
-        return '<button type="button" class="option-card" data-chigi-dir="' + d.id + '"' + (dis ? " disabled" : "") + '><span class="olabel">' + d.label + '</span><span class="odesc">' + (wait > 0 ? "Di nuovo tra " + wait + " settiman" + (wait === 1 ? "a" : "e") : fx + " · costo " + (d.tantum ? fmtEuroMld(d.tantum) + " una tantum" : fmtEuroMld(d.strutt) + " l'anno")) + "</span></button>";
+        var chips = Object.keys(d.fx).map(function (m) { var def = COUNTRY_PROFILE_METRICS.filter(function (x) { return x.key === m; })[0]; return '<span class="cg-chip">▲ ' + fxEsc(def ? def.label.split(" (")[0] : m) + "</span>"; }).join("");
+        return '<button type="button" class="cg-card" data-chigi-dir="' + d.id + '"' + (dis ? " disabled" : "") + '><span class="cg-ic">' + (CHIGI_ICON[d.id] || "📌") + '</span><span class="cg-t">' + d.label + '</span><span class="cg-chips">' + chips + "</span>" +
+          '<span class="cg-foot">' + (wait > 0 ? "⏳ di nuovo tra " + wait + " sett." : "💶 " + (d.tantum ? fmtEuroMld(d.tantum) + " una tantum" : fmtEuroMld(d.strutt) + " l'anno")) + "</span></button>";
       }).join("") + "</div>" +
-      '<div class="option-grid" style="margin-top:.6rem"><button type="button" class="option-card" data-chigi-release><span class="olabel">Restituisci l\'autonomia al Governo</span><span class="odesc">Torni arbitro: prestigio +3</span></button></div></section>';
+      '<div class="fx-act"><button type="button" class="save-bar-btn" data-chigi-release>Restituisci l\'autonomia al Governo</button><span class="cg-hint">torni arbitro: prestigio +3</span></div></section>';
     return html;
   }
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = ".cg-wrap{border:1px solid var(--border);border-radius:18px;padding:.8rem;margin:.6rem 0;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 8%,transparent),transparent 45%)}" +
+      ".cg-head{display:grid;grid-template-columns:auto 1fr auto;gap:.7rem;align-items:center;margin:.2rem 0 .7rem}" +
+      ".cg-av{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:1.05rem;background:linear-gradient(135deg,#3a3f5c,#22263a);border:2px solid var(--border-strong,rgba(255,255,255,.16))}" +
+      ".cg-av.on{border-color:var(--good,#4fe0a8);box-shadow:0 0 0 4px var(--good-soft,rgba(79,224,168,.16));animation:cgPulse 2.4s ease-in-out infinite}@keyframes cgPulse{50%{box-shadow:0 0 0 7px transparent}}" +
+      ".cg-who{display:grid;min-width:0}.cg-role{font-size:.7rem;opacity:.6;text-transform:uppercase;letter-spacing:.05em}.cg-who strong{font-size:1.1rem}.cg-coal{font-size:.78rem;opacity:.75}" +
+      ".cg-kpis{margin-bottom:.6rem}.cg-m{height:4px;border-radius:3px;background:rgba(127,127,127,.18);margin-top:.3rem;overflow:hidden}.cg-m i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2,#5ee6d6));transition:width .5s}" +
+      ".cg-pact{border:1px dashed var(--border-strong,rgba(255,255,255,.16));border-radius:14px;padding:.6rem .8rem}.cg-pt{margin:.1rem 0 .3rem;font-weight:700}.cg-list{margin:0 0 .6rem;padding-left:0;list-style:none;display:grid;gap:.25rem;font-size:.85rem}" +
+      ".cg-req{display:grid;gap:.25rem;font-size:.8rem;margin-bottom:.4rem}.cg-rb{position:relative;height:8px;border-radius:5px;background:rgba(127,127,127,.18)}.cg-rb i{position:absolute;left:0;top:0;bottom:0;border-radius:5px;transition:width .5s}.cg-rb i.ok{background:var(--good,#4fe0a8)}.cg-rb i.bad{background:var(--critical,#ff7a7a)}.cg-rb b{position:absolute;top:-3px;width:2px;height:14px;background:currentColor;opacity:.8}.cg-req small{opacity:.7}" +
+      ".cg-bar{display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;align-items:center;font-size:.8rem;margin:.2rem 0 .5rem;opacity:.95}" +
+      ".cg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}@media (min-width:720px){.cg-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}" +
+      ".cg-card{display:grid;grid-template-rows:auto auto 1fr auto;gap:.3rem;text-align:left;border:1px solid var(--border);border-radius:14px;padding:.6rem;background:var(--panel,rgba(24,27,41,.72));color:inherit;font:inherit;cursor:pointer;transition:transform .15s,border-color .2s,box-shadow .2s}" +
+      ".cg-card:hover:not([disabled]){transform:translateY(-2px);border-color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.25)}.cg-card:active:not([disabled]){transform:scale(.98)}.cg-card[disabled]{opacity:.45;cursor:default}" +
+      ".cg-ic{font-size:1.4rem}.cg-t{font-weight:700;font-size:.86rem;line-height:1.2}.cg-chips{display:flex;flex-wrap:wrap;gap:.2rem;align-content:flex-start}.cg-chip{font-size:.66rem;padding:.12rem .4rem;border-radius:7px;line-height:1.25;background:var(--good-soft,rgba(79,224,168,.16));color:var(--good,#4fe0a8)}" +
+      ".cg-foot{font-size:.72rem;opacity:.75}.cg-hint{font-size:.75rem;opacity:.65}" +
+      "@media (prefers-reduced-motion:reduce){.cg-av.on{animation:none}}";
+    document.head.appendChild(css);
+  })();
   // la scheda "Governo" del Quirinale: in cima il patto con Palazzo Chigi, poi governo e conti, e con il
   // patto attivo anche il bilancio, il fisco e le misure di bilancio da guidare
   var chigiOrigGovPage = renderPresidentGovPage;
@@ -68331,12 +68443,17 @@
   function anSeg(field, opts, cur) {
     return '<div class="an-seg">' + opts.map(function (o) { return '<button type="button" class="' + (String(cur) === String(o[0]) ? "on" : "") + '" data-an-set="' + field + ":" + o[0] + '">' + o[1] + "</button>"; }).join("") + "</div>";
   }
+  function anVsHtml(info) {
+    var p = state.player, me = p.sondaggi || 0, them = info.weight || 0, tot = Math.max(0.1, me + them), w = clamp(me / tot * 100, 6, 94);
+    return '<div class="an-vs"><div class="an-vl"><span class="an-av" style="background:' + (p.color || "var(--accent)") + '">' + fxEsc(String(p.short || cpName("player")).slice(0, 4)) + '</span><b>' + fmt1(me).replace(".", ",") + '%</b></div>' +
+      '<div class="an-vb"><i style="width:' + w.toFixed(1) + '%"></i></div><div class="an-vl r"><b>' + fmt1(them).replace(".", ",") + '%</b><span class="an-av them">' + fxEsc(cpName(info.leadId).slice(0, 3)) + "</span></div></div>";
+  }
   function anHtml() {
     var n = anNeg; if (!n || !state.player) return "";
     var info = anTargetInfo(n.kind, n.id); if (!info) { anNeg = null; return ""; }
     var odds = anOdds(n, info), pct = Math.round(odds.p * 100), lead = cpName(info.leadId);
     var h = '<section aria-label="Trattativa di alleanza" class="an-box"><p class="eyebrow">Tavolo della trattativa</p><h3 style="margin:.1rem 0 .3rem">' + fxEsc(info.name) + "</h3>" +
-      '<p class="ci-hint">Peso nei sondaggi: ' + fmt1(info.weight).replace(".", ",") + "% contro il tuo " + fmt1(state.player.sondaggi || 0).replace(".", ",") + "%. Al tavolo per loro: " + fxEsc((partyById(info.leadId) || {}).leader ? partyById(info.leadId).leader + " (" + cpName(info.leadId) + ")" : cpFullName(info.leadId)) + ".</p>";
+      anVsHtml(info) + '<p class="ci-hint">Al tavolo per loro: ' + fxEsc((partyById(info.leadId) || {}).leader ? partyById(info.leadId).leader + " (" + cpName(info.leadId) + ")" : cpFullName(info.leadId)) + ".</p>";
     if (info.categorical) return h + '<p class="ci-hint"><strong>Rifiuto certo:</strong> le linee politiche sono troppo distanti. Prima serve un rapporto cordiale (60+).</p><div class="an-act"><button type="button" class="save-bar-btn" data-an-cancel>Chiudi</button></div></section>';
     h += '<div class="an-row"><span class="an-l">Chi guida la coalizione</span>' + anSeg("lead", [["tu", "Tu"], ["loro", fxEsc(lead)], ["primarie", "Primarie"]], n.lead) + "</div>";
     h += '<div class="an-row"><span class="an-l">Ministeri promessi in caso di vittoria</span>' + anSeg("min", [[0, "Nessuno"], [1, "Uno"], [2, "Due"]], n.min) + "</div>";
@@ -68346,7 +68463,7 @@
     if (n.demands[0]) h += '<div class="an-row"><span class="an-l">Chiedono che «' + fxEsc(n.demands[0].noun) + '» sia una linea rossa (con scadenza nel patto)</span>' + anSeg("red", [[1, "Riconosci"], [0, "No"]], n.red ? 1 : 0) + "</div>";
     h += '<div class="an-row"><span class="an-l">Contributo alla loro campagna</span>' + anSeg("contrib", [[0, "Nessuno"], [1, "2% della cassa" + (anContribAmount(1) ? " (" + fmtEuro(anContribAmount(1)) + ")" : "")], [2, "5% della cassa" + (anContribAmount(2) ? " (" + fmtEuro(anContribAmount(2)) + ")" : "")]], n.contrib) + "</div>";
     h += '<div class="an-odds"><div class="an-ob"><span style="width:' + pct + '%" class="' + (pct >= 60 ? "ok" : pct >= 35 ? "mid" : "bad") + '"></span></div><b>' + pct + "% di probabilità di un sì</b>" +
-      '<ul class="an-parts"><li>Punto di partenza (vicinanza politica): ' + Math.round(info.base * 100) + "%</li>" + odds.parts.map(function (x) { return "<li>" + (x[0] >= 0 ? "+" : "−") + Math.round(Math.abs(x[0]) * 100) + " · " + fxEsc(x[1]) + "</li>"; }).join("") + "</ul></div>";
+      '<div class="an-parts"><div class="an-pr"><b class="b0">' + Math.round(info.base * 100) + "%</b><span>punto di partenza: vicinanza politica</span></div>" + odds.parts.map(function (x) { return '<div class="an-pr"><b class="' + (x[0] >= 0 ? "pos" : "neg") + '">' + (x[0] >= 0 ? "+" : "−") + Math.round(Math.abs(x[0]) * 100) + "</b><span>" + fxEsc(x[1]) + "</span></div>"; }).join("") + "</div></div>";
     h += '<p class="ci-hint">Se accettano, le condizioni valgono davvero: i punti entrano nel patto di coalizione, i ministeri vanno dati quando andate al governo, la guida promessa va rispettata e il contributo si paga subito. Se rifiutano, riprovi tra 10 settimane.</p>';
     return h + '<div class="an-act"><button type="button" class="pl-send" data-an-go>Proponi l\'accordo</button><button type="button" class="save-bar-btn" data-an-cancel>Lascia il tavolo</button></div></section>';
   }
@@ -68376,7 +68493,10 @@
       ".an-red{font-style:normal;font-size:.7rem;padding:1px 6px;border-radius:6px;background:rgba(220,70,70,.18);color:#f08080;margin-left:4px}" +
       ".an-odds{margin:12px 0 6px}.an-ob{height:9px;border-radius:5px;background:rgba(255,255,255,.08);overflow:hidden;margin-bottom:5px}.an-ob span{display:block;height:100%;transition:width .3s}" +
       ".an-ob .ok{background:var(--good,#3ecf8e)}.an-ob .mid{background:var(--warning,#e3b23c)}.an-ob .bad{background:var(--critical,#e05555)}" +
-      ".an-parts{margin:6px 0 0;padding-left:18px;font-size:.78rem;opacity:.85}.an-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}";
+      ".an-parts{margin:8px 0 0;display:grid;gap:4px}.an-pr{display:grid;grid-template-columns:3rem 1fr;gap:8px;align-items:center;font-size:.8rem}.an-pr b{text-align:center;border-radius:7px;padding:2px 0;font-variant-numeric:tabular-nums;font-size:.75rem}.an-pr b.pos{background:var(--good-soft,rgba(79,224,168,.16));color:var(--good,#4fe0a8)}.an-pr b.neg{background:var(--critical-soft,rgba(255,122,122,.16));color:var(--critical,#ff7a7a)}.an-pr b.b0{background:rgba(127,127,127,.18)}" +
+      ".an-vs{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;margin:6px 0 4px}.an-vl{display:flex;align-items:center;gap:6px}.an-vl b{font-variant-numeric:tabular-nums}.an-av{display:grid;place-items:center;min-width:38px;height:38px;padding:0 4px;border-radius:50%;font-weight:800;font-size:.72rem;color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.12)}.an-av.them{background:linear-gradient(135deg,#3a3f5c,#22263a)}" +
+      ".an-vb{height:8px;border-radius:5px;background:linear-gradient(90deg,#3a3f5c,#565c80);overflow:hidden}.an-vb i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2,#5ee6d6));transition:width .4s}" +
+      ".an-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}";
     document.head.appendChild(css);
   })();
   // l'invito apre il tavolo invece di partire subito
