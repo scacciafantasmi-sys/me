@@ -51322,6 +51322,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "18 dicembre 2026", m: "partito", t: "Voto anticipato: scegli tu il momento", x: "Da Presidente del Consiglio, tra le Grandi Scelte di Governo puoi chiedere al Quirinale di sciogliere le Camere, per esempio quando i sondaggi ti sorridono. Decide il Capo dello Stato. Se gli alleati sono d'accordo, il sì è probabile. Se stanno peggio nei sondaggi di quanto valgono oggi in Parlamento, frenano. Pesano anche una legislatura appena iniziata e una manovra non ancora approvata. Con il sì si vota tra 8 settimane e resti in carica fino ad allora. Con il no perdi credibilità e fiducia nel governo, e gli alleati scontenti possono aprire una crisi. Non si può nel semestre bianco, negli ultimi sei mesi di legislatura né nella Prima Repubblica." },
     { d: "18 dicembre 2026", m: "partito", t: "Il bilancio pesa sulla crescita, negli anni", x: "Chiesto da un giocatore: tagliare o abolire i servizi pubblici faceva solo risparmiare. Ora le scelte di bilancio cambiano la crescita del PIL, con qualche anno di ritardo. Meno scuola, università, trasporti e sanità vuol dire un paese che cresce meno; potenziarli lo fa crescere di più. Gli stanziamenti delle manovre si accumulano come un investimento: ricerca, istruzione, trasporti ed economia spingono, la spesa corrente spinge poco e i tagli frenano. Debito sopra il 120% e spread sopra i 250 punti frenano. Nel bilancio dello Stato c'è un nuovo riquadro «Effetti a lungo termine» con la crescita in più o in meno ogni anno e da dove arriva, e nei servizi pubblici vedi l'effetto di ogni scelta." },
     { d: "18 dicembre 2026", m: "partito", t: "Servizi pubblici: quanto risparmi con ogni scelta", x: "Suggerito da un giocatore: nella manovra, sotto ogni scelta dei servizi pubblici (abolire, privatizzare, tagliare, potenziare) c'è quanto risparmi o quanto costa ogni anno rispetto a oggi, e per la privatizzazione anche l'incasso una tantum della vendita. Accanto al servizio scelto compare «Risparmi … l'anno» o «Costa … l'anno», più l'incasso dalla vendita se privatizzi." },
     { d: "18 dicembre 2026", m: "partito", t: "La Legge di Bilancio arriva nel dossier della settimana", x: "Suggerito da un giocatore: da Presidente del Consiglio non devi più ricordarti di presentare la manovra a ottobre. Quando si apre la sessione di bilancio arriva un dossier: puoi presentarla subito alle Camere o prima sistemarla nella pagina Paese. Dopo la presentazione un altro dossier ti chiede cosa fare degli emendamenti dei gruppi (accogliere quelli della maggioranza, accoglierli tutti o decidere uno per uno) e ti porta al voto finale. Se rimandi, il promemoria torna ogni due settimane, e ogni settimana quando mancano meno di tre settimane al 31 dicembre." },
@@ -68746,6 +68747,107 @@
     css.textContent = ".lg-box{border:1px solid var(--border);border-radius:14px;padding:.7rem;margin:.7rem 0}.lg-r{display:flex;justify-content:space-between;gap:.6rem;align-items:center;padding:.35rem 0;border-top:1px solid color-mix(in srgb,var(--border) 60%,transparent);font-size:.86rem}.lg-r small{display:block;color:var(--muted);font-size:.72rem}.lg-r b{white-space:nowrap}.lg-d{font-size:.82rem;margin:.5rem 0 0}.sv-g{font-size:.72rem;color:var(--muted)}";
     document.head.appendChild(css);
   })();
+
+  // ---------- Voto anticipato chiesto dal Presidente del Consiglio ----------
+  // Chiesto da un giocatore: da premier, scegliere tu il momento giusto per tornare alle urne (sondaggi
+  // favorevoli). Come nella realtà decide il Quirinale (art. 88): scioglie solo se la maggioranza è
+  // d'accordo, e frena se la legislatura è appena iniziata o se la manovra non è ancora approvata.
+  // Gli alleati che nei sondaggi stanno peggio dei seggi che hanno oggi non vogliono votare.
+  function eaJoin(l) { return l.length > 1 ? l.slice(0, -1).join(", ") + " e " + l[l.length - 1] : l.join(""); }
+  function eaAllies() { return ((state.govEntity && state.govEntity.memberIds) || []).filter(function (id) { return id !== "player" && partyById(id); }); }
+  function eaSeatPct(id) {
+    var cam = (state.parliamentSeats && state.parliamentSeats.camera) || {}, tot = 0;
+    Object.keys(cam).forEach(function (k) { tot += +cam[k] || 0; });
+    return tot ? (+cam[id] || 0) / tot * 100 : 0;
+  }
+  function eaBlock() {
+    var p = state.player;
+    if (!p || !state.cabinet || state.cabinet.premierId !== "player") return "hide";
+    if (playerIsExecutivePresident() || presidentialExecutiveActive() || state.regime) return "hide";
+    if (isPR()) return "Nella Prima Repubblica il Capo dello Stato non scioglie le Camere su richiesta del governo";
+    if (state.snapElectionPending) return "Le Camere sono già sciolte: si vota tra poco";
+    if (isSemestreBianco()) return "Semestre bianco: negli ultimi sei mesi del suo mandato il Presidente della Repubblica non può sciogliere le Camere";
+    if (state.nextElectionTurn && state.nextElectionTurn - state.turn <= 26) return "Mancano meno di sei mesi alla fine della legislatura: si vota comunque a breve";
+    if (state.eaCooldown && state.turn < state.eaCooldown) return "Il Quirinale ti ha appena detto di no: riprova tra qualche mese";
+    return "";
+  }
+  function eaAssess() {
+    var p = state.player, allies = eaAllies(), seatsAll = 0, seatsNo = 0, no = [], yes = [], why = [], neg = [];
+    allies.forEach(function (id) {
+      var pt = partyById(id), seat = eaSeatPct(id), poll = state.parties[id] || 0, sw = Math.max(1, seat);
+      seatsAll += sw;
+      if (poll < seat * 0.92) { seatsNo += sw; no.push(pt.short || pt.name); } else yes.push(pt.short || pt.name);
+    });
+    var oppFrac = seatsAll ? seatsNo / seatsAll : 0, chance = 0.88 - 0.65 * oppFrac;
+    if (oppFrac > 0) neg.push((no.length > 1 ? eaJoin(no) + " non vogliono" : no[0] + " non vuole") + " votare: nei sondaggi " + (no.length > 1 ? "stanno" : "sta") + " sotto i seggi che " + (no.length > 1 ? "hanno" : "ha") + " oggi");
+    if (yes.length) why.push((yes.length > 1 ? eaJoin(yes) + " sono d'accordo" : yes[0] + " è d'accordo"));
+    if (!allies.length) why.push("governi senza alleati: nessuna maggioranza alternativa da cercare");
+    if (state.lastElectionTurn && state.turn - state.lastElectionTurn < 52) { chance -= 0.3; neg.push("la legislatura è iniziata da meno di un anno"); }
+    try { if (bvOn() && bvSessionOpen() && state.bv && state.bv.stage !== "approvata") { chance -= 0.2; neg.push("la Legge di Bilancio non è ancora approvata: votare ora vuol dire esercizio provvisorio"); } } catch (e) {}
+    var last = state.electionResults && state.electionResults[0], delta = last ? p.sondaggi - last.sondaggi : 0;
+    return { chance: clamp(chance, 0.05, 0.95), oppFrac: oppFrac, no: no, why: neg.concat(why), neg: neg, delta: delta, last: last };
+  }
+  function eaDossier() {
+    var a = eaAssess(), p = state.player;
+    var mood = a.chance >= 0.7 ? "Al Quirinale l'aria è favorevole." : a.chance >= 0.4 ? "Al Quirinale l'esito è incerto." : "Al Quirinale l'aria è fredda: è probabile un no.";
+    var polls = a.last ? " Alle ultime elezioni avevi il " + fmt1(a.last.sondaggi).replace(".", ",") + "%, oggi i sondaggi ti danno il " + fmt1(p.sondaggi).replace(".", ",") + "% (" + (a.delta >= 0 ? "+" : "") + fmt1(a.delta).replace(".", ",") + ")." : " Oggi i sondaggi ti danno il " + fmt1(p.sondaggi).replace(".", ",") + "%.";
+    return {
+      id: "ea_voto_anticipato", kind: "notizia", cat: "Quirinale", eyebrow: "Art. 88 della Costituzione",
+      title: "Chiedere il voto anticipato",
+      brief: "Puoi salire al Colle e chiedere al Presidente della Repubblica di sciogliere le Camere. Decide il Capo dello Stato, non tu." + polls + " " + mood + " " + a.why.map(function (w) { return w.charAt(0).toUpperCase() + w.slice(1); }).join(". ") + ".",
+      choices: [
+        { label: "Sali al Quirinale e chiedi lo scioglimento", hint: "Se dice sì, si vota tra 8 settimane e resti in carica fino ad allora. Se dice no, ne esci indebolito", eaVote: "ask", effects: {}, result: "" },
+        { label: "Non ora", hint: "Nessun cambiamento: puoi riprovarci quando vuoi", eaVote: "no", effects: {}, result: "Decidi di non forzare: la legislatura va avanti." }
+      ]
+    };
+  }
+  var eaOrigBig = renderBigForeignPolicyChoices;
+  renderBigForeignPolicyChoices = function () {
+    var h = eaOrigBig.apply(this, arguments), why = eaBlock();
+    if (why === "hide") return h;
+    var btn = '<button type="button" class="option-card" data-ea-vote' + (why ? " disabled" : "") + '><span class="olabel">Chiedi il voto anticipato</span><span class="odesc">' + (why || "Sali al Quirinale e chiedi di sciogliere le Camere, se i sondaggi ti sorridono") + "</span></button>";
+    var i = h.lastIndexOf("</div></details></section>");
+    if (i !== -1) return h.slice(0, i) + btn + h.slice(i);
+    return '<section aria-label="Grandi Scelte di Governo"><details class="log"><summary>Grandi Scelte di Governo<span>▾</span></summary><div class="option-grid">' + btn + "</div></details></section>" + h;
+  };
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-ea-vote]"); if (!b || b.disabled || !state || eaBlock()) return;
+    state.aiDynamicDossier = eaDossier(); state.currentDossierId = "ai_dynamic"; state.phase = "building";
+    save(); render();
+    if (window.scrollTo) window.scrollTo({ top: 0, left: 0, behavior: "smooth" });
+  });
+  var eaOrigChoice = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    if (choice && choice.eaVote === "ask") {
+      try {
+        if (eaBlock()) choice.result = "Non è più possibile chiedere lo scioglimento delle Camere: " + eaBlock().toLowerCase() + ".";
+        else {
+          var a = eaAssess(), p = state.player, ok = Math.random() < a.chance;
+          var bumpTrust = function (d) { if (p.allianceId && state.coalitionTrust && state.coalitionTrust[p.allianceId] !== undefined) state.coalitionTrust[p.allianceId] = clamp(state.coalitionTrust[p.allianceId] + d, 0, 100); };
+          if (ok) {
+            state.snapElectionPending = true;
+            state.nextElectionTurn = state.turn + 8;
+            if (a.no.length) bumpTrust(-rand(5, 10));
+            choice.result = "Il Presidente della Repubblica accoglie la tua richiesta e scioglie le Camere. Elezioni politiche anticipate tra 8 settimane: fino ad allora il tuo governo resta in carica." + (a.no.length ? " " + eaJoin(a.no) + " non la prende" + (a.no.length > 1 ? "no" : "") + " bene: si va al voto controvoglia." : "");
+            addDiaryEntry("Le Camere sono sciolte", "Al Colle il Presidente mi ha dato ragione: si torna a votare tra due mesi. Adesso tocca dimostrare che il momento era quello giusto.");
+            state.log.unshift({ week: state.turn, title: "Il Presidente scioglie le Camere", choiceLabel: "Quirinale", result: choice.result, headlines: [], type: "istituzioni", cat: "Istituzioni" });
+          } else {
+            state.eaCooldown = state.turn + 13;
+            p.reputazione = clamp(p.reputazione - rand(2, 4), 0, 100);
+            if (state.consensoGoverno !== undefined) state.consensoGoverno = clamp(state.consensoGoverno - rand(3, 6), 0, 100);
+            if (a.no.length) bumpTrust(-rand(8, 14));
+            var crisis = a.oppFrac > 0 && Math.random() < 0.3 * a.oppFrac;
+            if (crisis) state.govMajorityLostCrisis = true;
+            choice.result = "Il Presidente della Repubblica dice no: " + (a.neg[0] || "non vede ragioni per interrompere una legislatura con una maggioranza che regge") + ". Ti rinvia alle Camere e la legislatura va avanti, ma la mossa si è vista e ti indebolisce." +
+              (crisis ? " Gli alleati non si fidano più: la maggioranza scricchiola e si apre una crisi di governo." : "");
+            addDiaryEntry("Il Colle dice no", "Ho chiesto di tornare al voto e il Presidente mi ha rimandato in Parlamento. Una mossa che pesa: adesso tutti sanno che volevo andarmene.");
+            state.log.unshift({ week: state.turn, title: "Il Quirinale respinge la richiesta di voto anticipato", choiceLabel: "Quirinale", result: choice.result, headlines: [], type: "istituzioni", cat: "Istituzioni" });
+          }
+        }
+      } catch (e) { if (window.console) console.error(e); }
+    }
+    return eaOrigChoice.apply(this, arguments);
+  };
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
