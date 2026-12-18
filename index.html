@@ -51322,6 +51322,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "18 dicembre 2026", m: "partito", t: "Voti in Aula e Legge di Bilancio sempre nel dossier", x: "Segnalato da un giocatore: nelle settimane piene di eventi l'esito di mozioni, leggi e modifiche di legge si chiudeva solo nel registro, senza la votazione, e la Legge di Bilancio non compariva nel dossier. Ora, se la settimana ha già un evento, prima arriva l'esito del voto (con la votazione partito per partito) o la manovra da presentare. Poi, con «Avanti», compare il dossier della settimana, senza che passi il tempo. Le proposte continuano a non restare bloccate." },
     { d: "18 dicembre 2026", m: "partito", t: "Voto anticipato: scegli tu il momento", x: "Da Presidente del Consiglio, tra le Grandi Scelte di Governo puoi chiedere al Quirinale di sciogliere le Camere, per esempio quando i sondaggi ti sorridono. Decide il Capo dello Stato. Se gli alleati sono d'accordo, il sì è probabile. Se stanno peggio nei sondaggi di quanto valgono oggi in Parlamento, frenano. Pesano anche una legislatura appena iniziata e una manovra non ancora approvata. Con il sì si vota tra 8 settimane e resti in carica fino ad allora. Con il no perdi credibilità e fiducia nel governo, e gli alleati scontenti possono aprire una crisi. Non si può nel semestre bianco, negli ultimi sei mesi di legislatura né nella Prima Repubblica." },
     { d: "18 dicembre 2026", m: "partito", t: "Il bilancio pesa sulla crescita, negli anni", x: "Chiesto da un giocatore: tagliare o abolire i servizi pubblici faceva solo risparmiare. Ora le scelte di bilancio cambiano la crescita del PIL, con qualche anno di ritardo. Meno scuola, università, trasporti e sanità vuol dire un paese che cresce meno; potenziarli lo fa crescere di più. Gli stanziamenti delle manovre si accumulano come un investimento: ricerca, istruzione, trasporti ed economia spingono, la spesa corrente spinge poco e i tagli frenano. Debito sopra il 120% e spread sopra i 250 punti frenano. Nel bilancio dello Stato c'è un nuovo riquadro «Effetti a lungo termine» con la crescita in più o in meno ogni anno e da dove arriva, e nei servizi pubblici vedi l'effetto di ogni scelta." },
     { d: "18 dicembre 2026", m: "partito", t: "Servizi pubblici: quanto risparmi con ogni scelta", x: "Suggerito da un giocatore: nella manovra, sotto ogni scelta dei servizi pubblici (abolire, privatizzare, tagliare, potenziare) c'è quanto risparmi o quanto costa ogni anno rispetto a oggi, e per la privatizzazione anche l'incasso una tantum della vendita. Accanto al servizio scelto compare «Risparmi … l'anno» o «Costa … l'anno», più l'incasso dalla vendita se privatizzi." },
@@ -68542,6 +68543,50 @@
     }
   }, true);
 
+  // ---------- Dossier in più nella stessa settimana ----------
+  // Segnalato da un giocatore: esiti dei voti in Aula e Legge di Bilancio non comparivano quasi mai,
+  // perché quasi ogni settimana il posto del dossier è già occupato da un evento. Ora non si scavalca e
+  // non si salta niente: il dossier prioritario arriva prima, e con «Avanti» compare quello della
+  // settimana, senza far passare il tempo.
+  function dqPending() { var q = state.dq; return !!(q && q.turn === state.turn && (q.queue.length || q.stash)); }
+  function dqPush(d) {
+    if (!d) return;
+    if (state.currentDossierId !== "ai_dynamic" || !state.aiDynamicDossier) { state.aiDynamicDossier = d; state.currentDossierId = "ai_dynamic"; return; }
+    if (!state.dq || state.dq.turn !== state.turn) state.dq = { turn: state.turn, stash: null, queue: [] };
+    if (!state.dq.stash) { state.dq.stash = { id: state.currentDossierId, ai: state.aiDynamicDossier }; state.aiDynamicDossier = d; }
+    else state.dq.queue.push(d);
+  }
+  function dqNext() {
+    var q = state.dq;
+    if (q.queue.length) { state.aiDynamicDossier = q.queue.shift(); state.currentDossierId = "ai_dynamic"; }
+    else { state.aiDynamicDossier = q.stash.ai; state.currentDossierId = q.stash.id; q.stash = null; }
+    if (!q.queue.length && !q.stash) state.dq = null;
+    state.phase = "building";
+  }
+  if (typeof document !== "undefined") document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("#advance-btn");
+    if (!b || !state || state.phase !== "result" || !dqPending()) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    dqNext(); save(); render();
+    if (window.scrollTo) window.scrollTo({ top: 0, left: 0, behavior: "smooth" });
+  }, true);
+  // Molte settimane si aprono con una scena (question time, interviste, salotti TV) e il dossier compare
+  // solo alla fine: il controllo si fa quando la settimana arriva davvero al dossier, una volta per turno.
+  function dqSweep() {
+    if (!state || !state.player || state.phase !== "building" || state.dqSwept === state.turn) return;
+    if (state.mode === "president" || state.mode === "regional_president") return;
+    state.dqSwept = state.turn;
+    try { bvdTick(); } catch (e) { if (window.console) console.error(e); }
+    try { pendSweep(); } catch (e) { if (window.console) console.error(e); }
+  }
+  var dqOrigRender = render;
+  render = function () {
+    try { dqSweep(); } catch (e) {}
+    var r = dqOrigRender.apply(this, arguments);
+    try { var b = document.getElementById("advance-btn"); if (b && state.phase === "result" && dqPending()) b.textContent = "Avanti: c'è ancora il dossier di questa settimana"; } catch (e) {}
+    return r;
+  };
+
   // ---------- Proposte ferme: l'esito arriva comunque ----------
   // Segnalato da un giocatore: «è più di 100 settimane che legge elettorale, modifica di legge e proposta
   // di legge sono in attesa di responso, e non posso fare altre proposte». Gli esiti si decidono in fondo
@@ -68560,29 +68605,22 @@
   function pendSweep() {
     var p = state.player;
     if (!p || state.mode === "president" || state.phase !== "building") return;
-    var free = state.currentDossierId !== "ai_dynamic";
+    // Segnalato da un giocatore: chiudere il voto in silenzio nel registro sbloccava le proposte, ma la
+    // votazione non si vedeva più. Ora l'esito arriva sempre come dossier, anche nelle settimane occupate
+    // (prima l'esito, poi il dossier della settimana: vedi dqPush).
     for (var i = 0; i < PEND_LIST.length; i++) {
       var f = PEND_LIST[i][0], pend = p[f];
       if (!pend || typeof pend.resolveTurn !== "number") continue;
-      var late = state.turn - pend.resolveTurn;
-      if (late < 2) continue;
-      if (!free && late < 6) continue;
+      if (state.turn - pend.resolveTurn < 1) continue;
       var d = PEND_LIST[i][1]();
       if (!d) continue; // allungo burocratico appena estratto: riproverà alla nuova data
-      if (free) { state.aiDynamicDossier = d; state.currentDossierId = "ai_dynamic"; free = false; }
-      else {
-        var text = pendStripHtml(d.brief || d.title);
-        state.log.unshift({ week: state.turn, title: d.title || PEND_LIST[i][2], choiceLabel: "Esito in Aula", result: text, headlines: [], type: "legge", cat: PEND_LIST[i][2] });
-        if (!state.worldNews) state.worldNews = [];
-        state.worldNews.unshift({ cat: PEND_LIST[i][2], text: (d.eyebrow ? d.eyebrow + ": " : "") + (d.title || "") });
-        if (state.worldNews.length > 6) state.worldNews.length = 6;
-      }
+      dqPush(d);
     }
   }
   var pendOrigAdvance = advanceTurnLogic;
   advanceTurnLogic = async function () {
     var r = await pendOrigAdvance.apply(this, arguments);
-    try { pendSweep(); } catch (e) { if (window.console) console.error(e); }
+    try { dqSweep(); } catch (e) { if (window.console) console.error(e); }
     return r;
   };
 
@@ -68626,7 +68664,7 @@
   }
   function bvdTick() {
     if (!bvOn() || !bvSessionOpen() || !blPremier() || state.mode === "president") return;
-    if (state.phase !== "building" || state.currentDossierId === "ai_dynamic") return;
+    if (state.phase !== "building") return;
     var S = bvEnsure(), kind = null;
     if (S.stage === "bozza" || (S.stage === "respinta" && S.byPlayer && S.tries < 2 && bvWeeksLeft() >= 0)) kind = "bozza";
     else if (S.stage === "presentata" && S.byPlayer) kind = "amends";
@@ -68634,12 +68672,12 @@
     var key = kind + ":" + S.stage + ":" + S.tries;
     if (S.bvdKey === key && state.turn < (S.bvdNext || 0)) return;
     S.bvdKey = key; S.bvdNext = state.turn + (bvWeeksLeft() <= 3 ? 1 : 2);
-    state.aiDynamicDossier = bvdDossier(S, kind); state.currentDossierId = "ai_dynamic";
+    dqPush(bvdDossier(S, kind));
   }
   var bvdOrigTick = bvTick;
   bvTick = function () {
     var r = bvdOrigTick.apply(this, arguments);
-    try { bvdTick(); } catch (e) { if (window.console) console.error(e); }
+    try { dqSweep(); } catch (e) { if (window.console) console.error(e); }
     return r;
   };
   var bvdOrigChoice = resolveDossierChoice;
