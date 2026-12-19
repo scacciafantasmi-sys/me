@@ -14472,9 +14472,9 @@
   var LEADER_INTERVIEW_Q1_FALLBACK_OPENERS = [
     function (p) { return "Il giornalista chiede conto della linea del partito in questa fase, con " + p.name + " a " + fmt1(p.sondaggi) + "% nei sondaggi."; },
     function (p) { return "Il giornalista apre chiedendo un bilancio a caldo dell'ultimo periodo politico per " + p.name + "."; },
-    function (p) { return "Il giornalista chiede a " + p.name + " un commento sul clima politico generale di queste settimane."; },
-    function (p) { return "Il giornalista apre senza giri di parole, chiedendo a " + p.name + " se è davvero soddisfatta/o dell'andamento del partito."; },
-    function (p) { return "Il giornalista chiede a " + p.name + " di commentare il posizionamento del partito rispetto ad alleati e rivali in questa fase."; }
+    function (p) { return "Il giornalista chiede a " + (p.leaderName || p.name) + " un commento sul clima politico generale di queste settimane."; },
+    function (p) { return "Il giornalista apre senza giri di parole, chiedendo a " + (p.leaderName || p.name) + " se è davvero soddisfatta/o dell'andamento del partito."; },
+    function (p) { return "Il giornalista chiede a " + (p.leaderName || p.name) + " di commentare il posizionamento del partito rispetto ad alleati e rivali in questa fase."; }
   ];
   function buildLeaderInterviewScene() {
     var p = state.player;
@@ -17016,7 +17016,8 @@
       // il testo, che non deve rileggerla ogni volta).
       startData: function () {
         var p = state.player;
-        var sorted = correntiActive(p).sort(function (a, b) { return b.share - a.share; });
+        var cdOwnG = cdOwnId(), sorted = correntiActive(p).filter(function (c) { return c.id !== cdOwnG; }).sort(function (a, b) { return b.share - a.share; });
+        if (sorted.length < 2) sorted = correntiActive(p).sort(function (a, b) { return b.share - a.share; });
         return { factionAId: sorted[0].id, factionA: sorted[0].label, factionBId: sorted[1].id, factionB: sorted[1].label };
       },
       stage: function (arc, idx) {
@@ -25011,7 +25012,11 @@
     var govIds = (state.govEntity && state.govEntity.memberIds) || [];
     var R = constRng((state.turn + 1) * 31 + salt);
     // franchi tiratori: sulla Costituzione anche una parte dei tuoi parlamentari può votare contro
-    var yes = Math.round((chamber === "camera" ? (p.seatsCamera || 0) : (p.seatsSenato || 0)) * (1 - R() * 0.18));
+    // e quanti dipende da quanto la riforma è lontana dalle correnti del partito (cdDissent)
+    var ownSeats = chamber === "camera" ? (p.seatsCamera || 0) : (p.seatsSenato || 0);
+    var dis = cdDissent(reform).frac; if (state.pendingConstReform && state.pendingConstReform.disc) dis *= 0.45;
+    var yes = Math.max(0, Math.round(ownSeats * (1 - R() * 0.1 - dis * (0.75 + R() * 0.5))));
+    constReformVotes.lastOwn = { tot: ownSeats, yes: yes };
     Object.keys(seats).forEach(function (id) {
       if (id === "player") return;
       var party = partyById(id);
@@ -25080,15 +25085,17 @@
     var preview = constReformVotes(reform, st.chamber, r.accordo, r.stage);
     var brief = st.label + " della riforma costituzionale: " + reform.label + ". " +
       (st.second ? "È la seconda deliberazione: serve la maggioranza assoluta dei componenti (" + need + "). Con i due terzi la riforma passa senza referendum." : "Basta la maggioranza dei voti, ma il clima di questa lettura peserà anche sulla seconda.") +
-      " Secondo i capigruppo, oggi la riforma conta su circa " + preview + " voti su " + (st.chamber === "camera" ? 400 : 200) + ".";
+      " Secondo i capigruppo, oggi la riforma conta su circa " + preview + " voti su " + (st.chamber === "camera" ? 400 : 200) + "." + cdDissentNote(reform);
+    var cdD = cdDissent(reform);
     return {
       id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Riforma Costituzionale — " + st.label + " (art. 138)",
       cat: "Riforma Costituzionale", constReform: { stage: r.stage }, title: st.label + ": " + reform.label, brief: brief,
       choices: [
         { label: "Cerca un accordo largo con le opposizioni", hint: "Più voti, e più probabilità di arrivare ai due terzi: un compromesso che costa un po' di reputazione", constChoice: "accordo", effects: {} },
-        { label: "Tira dritto con i tuoi numeri", hint: "Nessuna concessione: la riforma resta tua, ma i voti sono quelli che sono", constChoice: "dritto", effects: {} },
+        { label: "Tira dritto con i tuoi numeri", hint: "Nessuna concessione: la riforma resta tua, ma i voti sono quelli che sono", constChoice: "dritto", effects: {} }
+      ].concat(cdD.frac >= 0.05 && !r.disc ? [{ label: "Imponi la disciplina di partito", hint: "Molti meno franchi tiratori nel tuo gruppo, ma le correnti contrarie non lo dimenticano: cala la fiducia nel leader", constChoice: "disciplina", effects: {} }] : []).concat([
         { label: "Ritira la riforma", hint: "L'iter si ferma qui: potrai riproporla solo fra un anno", constChoice: "ritira", effects: {} }
-      ]
+      ])
     };
   }
   // Una lettura rimasta a metà (salvataggio vecchio, iter già chiuso altrove, tappa non valida) non deve
@@ -25120,7 +25127,10 @@
       text = "Ritiri la riforma costituzionale prima della votazione: l'iter si interrompe, e gli avversari parlano di una sconfitta politica.";
     } else {
       if (choice.constChoice === "accordo") { r.accordo = true; p.reputazione = clamp(p.reputazione - rand(0.5, 1.5), 0, 100); }
+      if (choice.constChoice === "disciplina") { r.disc = true; p.leaderTrust = clamp((p.leaderTrust !== undefined ? p.leaderTrust : 65) - rand(3, 6), 0, 100); }
       var yes = constReformVotes(reform, st.chamber, r.accordo, r.stage);
+      var cdOwn = constReformVotes.lastOwn || { tot: 0, yes: 0 }, cdNo = cdOwn.tot - cdOwn.yes, cdDd = cdDissent(reform);
+      var cdTxt = cdNo >= 2 ? " Nel tuo gruppo " + cdNo + " parlamentari su " + cdOwn.tot + " votano contro" + (cdDd.rebels.length ? ": i franchi tiratori vengono soprattutto da " + cdRebelNames(cdDd) : "") + "." : "";
       var total = st.chamber === "camera" ? 400 : 200;
       var need = st.chamber === "camera" ? CAMERA_MAJORITY_SEATS : SENATO_MAJORITY_SEATS;
       r.votes.push(yes / total);
@@ -25130,11 +25140,11 @@
         if (!state.constReformRetry) state.constReformRetry = {};
         state.constReformRetry[reform.id] = state.turn + CONST_REFORM_RETRY_TURNS;
         p.reputazione = clamp(p.reputazione - rand(2, 4), 0, 100);
-        text = chamberName + " boccia la riforma: " + yes + " voti favorevoli su " + total + ", ne servivano " + need + ". L'iter costituzionale si chiude qui.";
+        text = chamberName + " boccia la riforma: " + yes + " voti favorevoli su " + total + ", ne servivano " + need + "." + cdTxt + " L'iter costituzionale si chiude qui.";
       } else {
         r.stage++;
         p.visibilita = clamp((p.visibilita || 0) + rand(2, 4), 0, 100);
-        text = chamberName + " approva in " + (st.second ? "seconda" : "prima") + " lettura con " + yes + " voti su " + total + ".";
+        text = chamberName + " approva in " + (st.second ? "seconda" : "prima") + " lettura con " + yes + " voti su " + total + "." + cdTxt;
         if (r.stage >= CONST_STAGES.length) {
           var twoThirds = r.votes.slice(2).every(function (v) { return v >= 2 / 3; });
           if (twoThirds) {
@@ -25165,7 +25175,7 @@
     return {
       id: "ai_dynamic", kind: "situazione", localDynamic: false, eyebrow: "Referendum Costituzionale Confermativo (art. 138)",
       cat: "Riforma Costituzionale", constReferendum: true, title: "Referendum: " + reform.label,
-      brief: "La riforma non ha raggiunto i due terzi in Parlamento: ora decidono gli italiani. Nessun quorum, conta solo la maggioranza di chi vota." + (r.promise ? " Hai promesso " + (r.promise.how === "tv" ? "in diretta TV" : "sui social") + " che, se vince il NO, ti dimetti: per molti non si vota più sulla riforma, ma su di te." : "") + " Come fai campagna?",
+      brief: "La riforma non ha raggiunto i due terzi in Parlamento: ora decidono gli italiani. Nessun quorum, conta solo la maggioranza di chi vota." + (cdDissent(reform).frac >= 0.08 ? " Non tutto il tuo partito è con te: " + (cdDissent(reform).rebels.length ? cdRebelNames(cdDissent(reform)) + " fanno campagna per il NO, e una parte dei tuoi elettori potrebbe seguirle." : "una parte dei tuoi elettori non condivide la riforma.") : "") + (r.promise ? " Hai promesso " + (r.promise.how === "tv" ? "in diretta TV" : "sui social") + " che, se vince il NO, ti dimetti: per molti non si vota più sulla riforma, ma su di te." : "") + " Come fai campagna?",
       choices: choices
     };
   }
@@ -25183,6 +25193,8 @@
     if (choice.constRef === "merito") prob += 0.03;
     if (choice.constRef === "plebiscito") prob += (cg - 50) / 120;
     if (r.promise) prob += crPromiseEffect(r.promise, cg);
+    var cdRef = cdDissent(reform);
+    prob -= cdRef.frac * 0.3;
     prob = clamp(prob, 0.1, 0.72);
     var passed = Math.random() < prob;
     var siPct = passed ? rand(50.5, 62) : rand(38, 49.5);
@@ -25197,7 +25209,7 @@
       if (!state.constReformRetry) state.constReformRetry = {};
       state.constReformRetry[reform.id] = state.turn + CONST_REFORM_RETRY_TURNS;
       p.reputazione = clamp(p.reputazione - rand(3, 6), 0, 100);
-      text = "Vince il NO con il " + fmt1(100 - siPct) + "%: la riforma è bocciata dagli elettori.";
+      text = "Vince il NO con il " + fmt1(100 - siPct) + "%: la riforma è bocciata dagli elettori." + (cdRef.frac >= 0.08 ? " Pesa anche il NO di una parte del tuo partito" + (cdRef.rebels.length ? ", guidato da " + cdRebelNames(cdRef) : "") + "." : "");
       if (choice.constRef === "plebiscito" || r.promise) {
         state.consensoGoverno = clamp(cg - rand(12, 18), 0, 100);
         p.sondaggi = clamp(p.sondaggi - rand(0.8, 1.8), 0, playerPollCap());
@@ -30898,7 +30910,9 @@
   function rischioScissioneDossier() {
     var active = correntiActive(state.player);
     var sorted = active.slice().sort(function (x, y) { return y.share - x.share; });
-    var dominant = sorted[0], minority = sorted[sorted.length - 1];
+    var cdOwnR = cdOwnId(), notOwn = sorted.filter(function (c) { return c.id !== cdOwnR; });
+    var dominant = sorted[0], minority = (notOwn.length ? notOwn : sorted)[(notOwn.length ? notOwn : sorted).length - 1];
+    if (minority === dominant && sorted.length > 1) minority = sorted[sorted.length - 1];
     return {
       id: "rischio_scissione", cat: "Correnti Interne", title: "Rischio di Scissione Interna",
       brief: "Lo squilibrio a favore della " + dominant.label + " ha esasperato la " + minority.label + ": minacciano di lasciare il partito in blocco.",
@@ -46799,7 +46813,7 @@
     var iv = state.leaderInterview;
     var p = state.player;
     var html = '<div class="qt-scene"><p class="qt-eyebrow">Intervista — ' + iv.setting + '</p>' +
-      "<h2>Un giornalista ferma " + p.name + "</h2>" +
+      "<h2>Un giornalista ferma " + (p.leaderName || p.name) + "</h2>" +
       '<p class="ci-hint">' + iv.setting + ": un cronista coglie l'occasione per qualche domanda a bruciapelo.</p>";
     iv.questions.forEach(function (q, idx) {
       if (idx > iv.step) return;
@@ -46820,7 +46834,7 @@
     var p = state.player;
     var label = PARTY_EVENT_SCENE_LABELS[pe.eventId];
     var html = '<div class="qt-scene"><p class="qt-eyebrow">' + label.charAt(0).toUpperCase() + label.slice(1) + " — " + pe.city + '</p>' +
-      "<h2>" + p.name + " sale sul palco</h2>" +
+      "<h2>" + (p.leaderName || p.name) + " sale sul palco</h2>" +
       '<p class="ci-hint">Il tema di oggi: ' + pe.noun + ".</p>";
     html += '<div class="qt-exchange"><p class="qt-question">Come imposti il discorso su ' + pe.noun + "?</p>";
     if (pe.speechAnswered) {
@@ -51323,6 +51337,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "19 dicembre 2026", m: "partito", t: "Riforme costituzionali: il partito non vota più compatto", x: "Se la riforma è lontana dalle idee delle tue correnti, una parte dei tuoi parlamentari vota contro e al referendum fa campagna per il NO. Puoi imporre la disciplina di partito (costa fiducia nel leader) e fondare una tua corrente, sempre fedele. Le letture della riforma ora arrivano davvero nel dossier settimanale. L'intervista e il palco mostrano il nome del leader, non del partito." },
     { d: "18 dicembre 2026", m: "partito", t: "Riforme costituzionali dal primo mandato", x: "Richiesto da un giocatore: le riforme costituzionali si possono proporre già dal primo mandato da Presidente del Consiglio, non più solo dal secondo. Restano difficili come prima: servono sondaggi minimi, fondi, numeri larghi in entrambe le Camere e spesso un referendum." },
     { d: "18 dicembre 2026", m: "partito", t: "Referendum costituzionale: «se perdo, mi dimetto»", x: "Richiesto da un giocatore: da Presidente del Consiglio, mentre una riforma costituzionale è in corso, puoi legare il tuo destino al referendum. Lo fai dalle Riforme Costituzionali, scrivendolo su Political o dicendolo in un'intervista. Come nella realtà, il voto diventa un giudizio sul governo: aiuta il SÌ solo se il governo è molto popolare, altrimenti compatta gli avversari sul NO (in diretta TV l'effetto è più forte). C'è anche il sondaggio sul referendum. Se vince il NO arriva il momento della verità: mantieni la parola e ti dimetti (si apre la crisi di governo), oppure resti e paghi carissimo la promessa tradita." },
     { d: "18 dicembre 2026", m: "partito", t: "Voti in Aula e Legge di Bilancio sempre nel dossier", x: "Segnalato da un giocatore: nelle settimane piene di eventi l'esito di mozioni, leggi e modifiche di legge si chiudeva solo nel registro, senza la votazione, e la Legge di Bilancio non compariva nel dossier. Ora, se la settimana ha già un evento, prima arriva l'esito del voto (con la votazione partito per partito) o la manovra da presentare. Poi, con «Avanti», compare il dossier della settimana, senza che passi il tempo. Le proposte continuano a non restare bloccate." },
@@ -56906,7 +56921,8 @@
     var p = state.player;
     if (p.currents && p.currents.length >= 2 && !state.scissionePending) {
       var shares = p.currents.map(function (c) { return c.share; });
-      var minShare = Math.min.apply(null, shares);
+      var cdOwnS = cdOwnId();
+      var minShare = Math.min.apply(null, p.currents.filter(function (c) { return c.id !== cdOwnS; }).map(function (c) { return c.share; }).concat([100]));
       var maxShare = Math.max.apply(null, shares);
       var capoSegreteriaMember = staffMember("capo_segreteria");
       var capoSkill = capoSegreteriaMember ? (capoSegreteriaMember.skillMult !== undefined ? capoSegreteriaMember.skillMult : 1) : 0;
@@ -68920,6 +68936,7 @@
     var cg = state.consensoGoverno !== undefined ? state.consensoGoverno : 50;
     var prob = 0.34 + (support - 0.55) * 0.8 + 0.03;
     if (r.promise) prob += crPromiseEffect(r.promise, cg);
+    prob -= cdDissent(constReformById(r.id)).frac * 0.3;
     return { prob: clamp(prob, 0.1, 0.72), cg: cg, si: clamp(Math.round(44 + (prob - 0.34) * 40), 30, 65) };
   }
   function crQueueResign(reform, how) {
@@ -68979,6 +68996,143 @@
     save(); render();
   });
   (function () { var css = document.createElement("style"); css.textContent = ".cr-box{border:1px solid var(--border);border-radius:14px;padding:.7rem;margin:.6rem 0}.cr-box p{margin:.2rem 0 .4rem}"; document.head.appendChild(css); })();
+
+  // ---------- Correnti e riforme costituzionali (richiesto da un giocatore) ----------
+  // Una riforma lontana dall'area del partito non passa più compatta: le correnti che non la
+  // condividono mandano franchi tiratori in Aula e, al referendum, fanno campagna per il NO.
+  // Il leader può anche fondare una propria corrente, che resta sempre fedele.
+  function cdOwnId() { var p = state.player; return p && p.ownCorrenteId && (p.currents || []).some(function (c) { return c.id === p.ownCorrenteId; }) ? p.ownCorrenteId : null; }
+  function cdCurOffset(label, famPos) {
+    var L = String(label || "").toLowerCase(), dir = famPos < 0 ? -1 : famPos > 0 ? 1 : 0;
+    var ext = /radical|identitar|movimentist|euroscettic|sociale|popolar|ecologist|rivoluzion|ortodoss|intransigent|massimalist|operai|anticapital|comunist|nazional/.test(L);
+    var mod = /moderat|governist|pragmatic|riformist|istituzional|cattolic|liberal|tecnocrat|centr|europeist|socialdemocrat|dialog/.test(L);
+    if (ext && !mod) return 0.8 * dir;
+    if (mod && !ext) return -0.6 * dir;
+    return 0;
+  }
+  function cdDissent(reform) {
+    var p = state.player, out = { frac: 0, rebels: [] };
+    if (!p || !reform) return out;
+    var famPos = LEFT_RIGHT_POSITION[p.family] !== undefined ? LEFT_RIGHT_POSITION[p.family] : 0, own = cdOwnId();
+    var list = p.currents && p.currents.length ? correntiActive(p) : [{ id: GENERICA_CORRENTE_ID, share: 100, label: "Il partito" }];
+    var trustK = 1.3 - clamp(p.leaderTrust !== undefined ? p.leaderTrust : 65, 0, 100) / 100 * 0.6;
+    list.forEach(function (c) {
+      if (c.id === own) return;
+      var gen = c.id === GENERICA_CORRENTE_ID;
+      var pos = famPos + (gen ? 0 : cdCurOffset(c.label, famPos));
+      var f = clamp((Math.abs(pos - reform.lean) - 0.9) * 0.3, 0, 0.7) * (gen ? 0.6 : 1);
+      if (reform.id === "autonomia" && p.family === "meridionalista") f = Math.max(f, 0.6);
+      f = clamp(f * trustK, 0, 0.8);
+      out.frac += (c.share / 100) * f;
+      if (f >= 0.15 && !gen) out.rebels.push({ id: c.id, label: c.label, f: f, share: c.share });
+    });
+    out.frac = clamp(out.frac, 0, 0.7);
+    out.rebels.sort(function (a, b) { return b.f * b.share - a.f * a.share; });
+    return out;
+  }
+  function cdRebelNames(d) { return d.rebels.slice(0, 2).map(function (r) { return "«" + r.label + "»"; }).join(" e "); }
+  function cdDissentNote(reform) {
+    var d = cdDissent(reform), p = state.player;
+    if (d.frac < 0.05) return "";
+    var seats = (p.seatsCamera || 0) + (p.seatsSenato || 0), n = Math.round(seats * d.frac);
+    return " Attenzione: la riforma non piace a tutto il tuo partito." + (d.rebels.length ? " " + cdRebelNames(d) + (d.rebels.length > 1 ? " sono contrarie" : " è contraria") + "." : "") +
+      " Tra Camera e Senato, circa " + n + " tuoi parlamentari potrebbero votare contro.";
+  }
+
+  // ---------- Fondare la propria corrente (modalità partito) ----------
+  var CD_OWN_COST = 3000, CD_OWN_COOLDOWN = 104, CD_GROW_COST = 1500, CD_GROW_CD = 13;
+  function cdOwnOptions() {
+    var p = state.player, existing = (p.currents || []).map(function (c) { return c.id; });
+    return (CORRENTI_BY_FAMILY[p.family] || []).filter(function (w) { return existing.indexOf(w.id) === -1; }).slice(0, 5);
+  }
+  function cdOwnBlock() {
+    var p = state.player;
+    if (!p || !p.playerIsLeader) return "Solo chi guida il partito può fondare una propria corrente.";
+    if (cdOwnId()) return null;
+    if (p.ownCorrenteFoundedTurn && state.turn - p.ownCorrenteFoundedTurn < CD_OWN_COOLDOWN) return "Hai fondato una corrente da poco: riprova tra " + (CD_OWN_COOLDOWN - (state.turn - p.ownCorrenteFoundedTurn)) + " settimane.";
+    if ((p.iscritti || 0) < 400) return "Servono almeno 400 iscritti.";
+    if ((p.fondi || 0) < CD_OWN_COST) return "Servono " + fmtEuro(CD_OWN_COST) + " in cassa.";
+    if (!cdOwnOptions().length) return "Non c'è spazio per una nuova corrente in questo partito.";
+    return null;
+  }
+  function cdFoundOwn(id) {
+    var p = state.player, why = cdOwnBlock(); if (why || cdOwnId()) { showSaveStatus(why || "Hai già la tua corrente.", true); return null; }
+    var opt = cdOwnOptions().filter(function (o) { return o.id === id; })[0]; if (!opt) return null;
+    var share = clamp(8 + (p.leaderTrust !== undefined ? p.leaderTrust : 65) / 10, 10, 20);
+    if (!p.currents || !p.currents.length) p.currents = [{ id: GENERICA_CORRENTE_ID, share: 100 }];
+    var sum = p.currents.reduce(function (s, c) { return s + c.share; }, 0) || 100;
+    p.currents.forEach(function (c) { c.share = c.share / sum * (100 - share); });
+    p.currents.push({ id: opt.id, share: share });
+    ensureCorrentiLeaders(p, p.currents.map(function (c) { return c.id; }));
+    p.correntiLeaders[opt.id] = { name: playerLeaderName(), backstory: "È la tua corrente: l'hai fondata tu per avere dentro il partito un gruppo che ti segue sempre, anche quando le altre anime frenano." };
+    p.ownCorrenteId = opt.id; p.ownCorrenteFoundedTurn = state.turn;
+    p.fondi -= CD_OWN_COST;
+    p.leaderTrust = clamp((p.leaderTrust !== undefined ? p.leaderTrust : 65) - rand(1, 3), 0, 100);
+    var text = "Nasce «" + opt.label + "», la corrente di " + playerLeaderName() + ": parte dal " + Math.round(share) + "%. Le altre anime del partito la guardano con sospetto, ma da oggi hai un gruppo che non ti tradisce nei voti che contano.";
+    state.log.unshift({ week: state.turn, title: "Nasce la tua corrente", choiceLabel: opt.label, result: text, headlines: [], type: "dossier", cat: "Correnti Interne" });
+    try { addDiaryEntry("Nasce la mia corrente", "Ho fondato «" + opt.label + "». Non è una scissione: è la garanzia che, quando servirà, avrò i miei voti."); } catch (e) {}
+    showSaveStatus("Hai fondato la corrente «" + opt.label + "».", false);
+    return text;
+  }
+  function cdGrowBlock() {
+    var p = state.player, own = cdOwnId();
+    if (!own) return "Non hai una tua corrente.";
+    if ((p.fondi || 0) < CD_GROW_COST) return "Servono " + fmtEuro(CD_GROW_COST) + ".";
+    if (p.ownCorrenteGrowTurn && state.turn - p.ownCorrenteGrowTurn < CD_GROW_CD) return "Riprova tra " + (CD_GROW_CD - (state.turn - p.ownCorrenteGrowTurn)) + " settimane.";
+    var c = p.currents.filter(function (x) { return x.id === own; })[0];
+    if (c && c.share >= 60) return "La tua corrente è già maggioritaria: crescere ancora rischierebbe la scissione delle altre.";
+    return null;
+  }
+  function cdGrowOwn() {
+    var p = state.player, why = cdGrowBlock(); if (why) { showSaveStatus(why, true); return null; }
+    var own = cdOwnId(), c = p.currents.filter(function (x) { return x.id === own; })[0], others = p.currents.filter(function (x) { return x.id !== own; });
+    var add = rand(2, 4), osum = others.reduce(function (s, x) { return s + x.share; }, 0);
+    c.share = Math.min(60, c.share + add);
+    others.forEach(function (x) { x.share = osum > 0 ? x.share / osum * (100 - c.share) : (100 - c.share) / others.length; });
+    p.fondi -= CD_GROW_COST; p.ownCorrenteGrowTurn = state.turn;
+    var text = "Tessere, cene e incarichi: la tua corrente sale al " + Math.round(c.share) + "%.";
+    state.log.unshift({ week: state.turn, title: "Rafforzi la tua corrente", choiceLabel: correnteLabel(own), result: text, headlines: [], type: "dossier", cat: "Correnti Interne" });
+    showSaveStatus(text, false);
+    return text;
+  }
+  function cdOwnPanelHtml() {
+    var p = state.player; if (!p || !p.playerIsLeader) return "";
+    var own = cdOwnId(), html = '<section aria-label="La tua corrente"><h3>La tua corrente</h3>';
+    if (own) {
+      var c = p.currents.filter(function (x) { return x.id === own; })[0], gb = cdGrowBlock();
+      html += '<p class="ci-hint"><strong>«' + fxEsc(correnteLabel(own)) + '»</strong> è la tua corrente, al ' + Math.round(c.share) + '%. Nei voti che contano (come le riforme costituzionali) i suoi parlamentari non ti tradiscono mai.</p>' +
+        (gb ? '<p class="ci-hint">' + fxEsc(gb) + '</p>' : '<div class="option-grid"><button type="button" class="option-card" data-cd-grow="1"><span class="olabel">Rafforzala</span><span class="odesc">' + fmtEuro(CD_GROW_COST) + ' · +2-4% di peso interno</span></button></div>');
+      return html + '</section>';
+    }
+    var why = cdOwnBlock();
+    html += '<p class="ci-hint">Come nella carriera da politico, puoi fondare una corrente tutta tua dentro il partito: parte piccola, ma i suoi parlamentari ti seguono sempre, anche sulle riforme che le altre correnti non condividono. Costa ' + fmtEuro(CD_OWN_COST) + ' e un po\' di fiducia delle altre anime.</p>';
+    if (why) return html + '<p class="ci-hint"><strong>' + fxEsc(why) + '</strong></p></section>';
+    return html + '<div class="option-grid">' + cdOwnOptions().map(function (o) { return '<button type="button" class="option-card" data-cd-found="' + o.id + '"><span class="olabel">' + fxEsc(o.label) + '</span><span class="odesc">Fonda questa corrente</span></button>'; }).join("") + '</div></section>';
+  }
+  // Le letture della riforma costituzionale arrivavano in fondo alla catena dei dossier settimanali e,
+  // con un governo pieno di impegni (vertici, mozioni, emergenze), non venivano MAI presentate: l'iter
+  // restava fermo per sempre. Come per il bilancio, ora entrano nella coda dei dossier della settimana.
+  function cdReformSweep() {
+    var r = state.pendingConstReform; if (!r || !constReformById(r.id)) return;
+    var isCr = function (d) { return !!(d && (d.constReform || d.constReferendum)); };
+    if (isCr(state.aiDynamicDossier)) return;
+    var q = state.dq; if (q && q.turn === state.turn && (isCr(q.stash) || (q.queue || []).some(isCr))) return;
+    var d = resolveConstReformIfDue(); if (d) dqPush(d);
+  }
+  var cdOrigPendSweep = pendSweep;
+  pendSweep = function () { var out = cdOrigPendSweep.apply(this, arguments); try { cdReformSweep(); } catch (e) { if (window.console) console.error(e); } return out; };
+  var cdOrigCorrPanel = renderCorrentiPanel;
+  renderCorrentiPanel = function () {
+    var h = cdOrigCorrPanel.apply(this, arguments) || "", own = cdOwnId();
+    if (own && h) h = h.replace("<strong>" + correnteLabel(own) + "</strong>", "<strong>" + correnteLabel(own) + " · la tua corrente</strong>");
+    return h + cdOwnPanelHtml();
+  };
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-cd-found],[data-cd-grow]"); if (!b || !state || !state.player) return;
+    if (b.hasAttribute("data-cd-found")) cdFoundOwn(b.getAttribute("data-cd-found")); else cdGrowOwn();
+    save();
+    render();
+  });
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
