@@ -50790,6 +50790,8 @@
           mandatoText = "Il mandato esplorativo fallisce: nessuna maggioranza alternativa è possibile in questo Parlamento. Il Presidente della Repubblica scioglie le Camere: si torna al voto in anticipo, con una campagna lampo.";
           state.log.unshift({ week: state.turn, title: "Mandato Esplorativo fallito: Camere sciolte", choiceLabel: choice.label, result: mandatoText, headlines: [], type: "istituzioni", cat: "Mandato Esplorativo" });
         }
+        mandatoText = sfzAfterMandato(mandatoCtx, choice, mandatoSuccess, mandatoText);
+        if (state.log[0] && state.log[0].cat === "Mandato Esplorativo" && state.log[0].week === state.turn) { state.log[0].result = mandatoText; if (mandatoCtx.playerPremier && mandatoSuccess) state.log[0].title = "Reincarico: nasce il governo bis"; }
         state.resultData = { resultText: mandatoText, headlines: [] };
       } else if (dossier.constReform) {
         resolveConstReadingChoice(dossier, choice);
@@ -51337,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "21 dicembre 2026", m: "partito", t: "Le sfiducie ora si capiscono", x: "Quando una sfiducia passa, il gioco spiega cosa succede: il governo si dimette, resta per gli affari correnti e si aprono le consultazioni al Quirinale. Se guidi il governo, puoi chiedere il reincarico (nasce il tuo governo bis, con un nuovo voto di fiducia e i numeri in Aula), farti da parte o chiedere il voto. Nella Storia del partito c'è il registro di tutte le crisi e le sfiducie." },
     { d: "21 dicembre 2026", m: "partito", t: "Niente più appuntamenti persi", x: "Con un governo pieno di impegni alcuni appuntamenti a data fissa non arrivavano mai: il question time che prenoti, i referendum nazionali, la fine di una guerra. Ora, se slittano anche di una sola settimana, passano davanti a tutto il resto." },
     { d: "19 dicembre 2026", m: "partito", t: "Riforme costituzionali: il partito non vota più compatto", x: "Se la riforma è lontana dalle idee delle tue correnti, una parte dei tuoi parlamentari vota contro e al referendum fa campagna per il NO. Puoi imporre la disciplina di partito (costa fiducia nel leader) e fondare una tua corrente, sempre fedele. Le letture della riforma ora arrivano davvero nel dossier settimanale. L'intervista e il palco mostrano il nome del leader, non del partito." },
     { d: "18 dicembre 2026", m: "partito", t: "Riforme costituzionali dal primo mandato", x: "Richiesto da un giocatore: le riforme costituzionali si possono proporre già dal primo mandato da Presidente del Consiglio, non più solo dal secondo. Restano difficili come prima: servono sondaggi minimi, fondi, numeri larghi in entrambe le Camere e spesso un referendum." },
@@ -69163,6 +69166,176 @@
     save();
     render();
   });
+
+  // ---------- Crisi di governo spiegate: sfiducia, dimissioni, consultazioni, reincarico, fiducia ----------
+  // Prima, quando una sfiducia passava contro il governo guidato dal giocatore, il mandato esplorativo
+  // riuscito diceva "nasce un nuovo governo" mentre premier e ministri restavano identici: sembrava che
+  // la sfiducia non avesse avuto effetto. Ora ogni passaggio è raccontato (dimissioni, consultazioni,
+  // reincarico con un governo "bis", nuovo voto di fiducia con i numeri) e la storia tiene il registro.
+  function sfzPlayerPremier() { return !!(state.cabinet && state.cabinet.premierId === "player"); }
+  function sfzOrdinal(n) { return ["", "", "bis", "ter", "quater", "quinquies", "sexies"][n] || ("n. " + n); }
+  function sfzRecentCause() {
+    var h = (state.noConfHistory || [])[0];
+    if (h && h.passed && state.turn - h.turn <= 3) return { kind: "sfiducia", chamber: h.chamber, proposer: h.proposer, yes: h.yes, no: h.no, abst: h.abst };
+    if (state.gcResignedTurn && state.turn - state.gcResignedTurn <= 3) return { kind: "dimissioni" };
+    return { kind: "maggioranza" };
+  }
+  function sfzCauseText(c) {
+    if (c.kind === "sfiducia") return "la mozione di sfiducia presentata da " + c.proposer + " è stata approvata " + noConfAt(c.chamber) + " con " + c.yes + " sì e " + c.no + " no";
+    if (c.kind === "dimissioni") return "il Presidente del Consiglio ha rassegnato le dimissioni prima del voto sulla sfiducia";
+    return "la maggioranza si è sfaldata e il Governo non ha più i numeri in Aula";
+  }
+  function sfzFiduciaVotes() {
+    var seats = noConfSeats("camera"), tot = noConfTotal(seats) || 400, ids = noConfGovIds(), gov = 0;
+    ids.forEach(function (id) { gov += seats[id] || 0; });
+    var need = Math.floor(tot / 2) + 1;
+    var yes = Math.max(gov + Math.round(rand(-4, 6)), need + Math.round(rand(2, 18)));
+    yes = Math.min(yes, tot - 20);
+    var abst = Math.round(rand(4, 22));
+    var no = Math.max(0, tot - yes - abst);
+    return { yes: yes, no: no, abst: abst, tot: tot, extra: Math.max(0, yes - gov) };
+  }
+  var sfzOrigBuildMandato = buildMandatoEsplorativoDossier;
+  buildMandatoEsplorativoDossier = function () {
+    var d = sfzOrigBuildMandato.apply(this, arguments);
+    var cause = sfzRecentCause();
+    d.mandatoContext = d.mandatoContext || {};
+    d.mandatoContext.cause = cause;
+    state.sfzCrisisCause = cause;
+    if (!sfzPlayerPremier() || !state.player.inParliament) return d;
+    var leader = playerLeaderName();
+    d.mandatoContext.playerPremier = true;
+    state.sfzWasPremierTurn = state.turn;
+    d.eyebrow = "Crisi di governo · Consultazioni al Quirinale";
+    d.title = "Il tuo governo è caduto: cosa chiedi al Presidente della Repubblica?";
+    d.brief = "Cosa è successo: " + sfzCauseText(cause) + ". Dopo una sfiducia il governo non può andare avanti come se nulla fosse: " + leader +
+      " sale al Quirinale e rassegna le dimissioni. Il governo resta in carica solo per gli affari correnti e il Capo dello Stato apre le consultazioni. " +
+      "Le strade sono tre: un reincarico a te, se trovi una nuova maggioranza (nasce un governo \"bis\", che deve ottenere di nuovo la fiducia); un governo guidato da altri; oppure lo scioglimento delle Camere e il voto anticipato. " + d.brief;
+    (d.choices || []).forEach(function (c) {
+      if (c.gcStart === "politico") { c.label = "Chiedi il reincarico: forma il tuo governo bis"; c.hint = "Resti a Palazzo Chigi se convinci abbastanza partiti, uno per uno. Poi giuramento e nuovo voto di fiducia"; }
+      else if (c.gcStart === "scopo") { c.label = "Chiedi il reincarico per un governo di scopo"; }
+      else if (c.gcStart === "fuori") { c.label = "Fatti da parte: decidano gli altri partiti"; c.hint = "Lasci Palazzo Chigi. Se gli altri trovano una maggioranza, passi all'opposizione"; }
+      else if (c.gcStart === "elezioni") { c.label = "Chiedi lo scioglimento delle Camere e il voto"; }
+    });
+    return d;
+  };
+  // Il modulo della trattativa installa il nuovo governo o scioglie le Camere: qui si aggiunge il
+  // racconto (reincarico, governo bis, voto di fiducia con i numeri) e il registro delle crisi.
+  var sfzOrigInstall = gcInstall;
+  gcInstall = function (formula, head, members, how) {
+    var wasPremier = sfzPlayerPremier() || state.sfzWasPremierTurn >= state.turn - 3;
+    var oldRe = (state.govEntity && state.govEntity.reincarichi) || 1;
+    var txt = sfzOrigInstall.apply(this, arguments);
+    var fv = sfzFiduciaVotes(), leader = playerLeaderName();
+    var rec = { turn: state.turn, cause: state.sfzCrisisCause || sfzRecentCause(), outcome: "nuovo governo", premier: (state.govEntity && state.govEntity.premierName) || "", fiducia: fv };
+    var add;
+    if (head === "player" && wasPremier) {
+      state.govEntity.reincarichi = oldRe + 1;
+      rec.outcome = "reincarico";
+      rec.premier = leader + " " + sfzOrdinal(oldRe + 1);
+      add = " È un reincarico: il governo precedente è caduto, ora nasce il Governo " + rec.premier + ". Giuramento al Quirinale e nuovo voto di fiducia alla Camera: " + fv.yes + " sì, " + fv.no + " no, " + fv.abst + " astenuti. La fiducia c'è: il governo può ripartire.";
+    } else {
+      add = " Giuramento al Quirinale e voto di fiducia alla Camera: " + fv.yes + " sì, " + fv.no + " no, " + fv.abst + " astenuti." + (wasPremier ? " Lasci Palazzo Chigi: " + leader + " non è più Presidente del Consiglio." : "");
+    }
+    state.sfzWasPremierTurn = -99;
+    (state.govCrises = state.govCrises || []).unshift(rec);
+    if (state.govCrises.length > 30) state.govCrises.length = 30;
+    if (state.log[0] && state.log[0].week === state.turn) { state.log[0].result += add; if (rec.outcome === "reincarico") state.log[0].title = "Reincarico: nasce il Governo " + rec.premier; }
+    return txt + add;
+  };
+  var sfzOrigFail = gcFail;
+  gcFail = function (why) {
+    var wasPremier = state.sfzWasPremierTurn >= state.turn - 3;
+    var txt = sfzOrigFail.apply(this, arguments);
+    var rec = { turn: state.turn, cause: state.sfzCrisisCause || sfzRecentCause(), outcome: state.snapElectionPending ? "elezioni" : "affari correnti", premier: govEntityLabel(), fiducia: null };
+    (state.govCrises = state.govCrises || []).unshift(rec);
+    state.sfzWasPremierTurn = -99;
+    var add = wasPremier ? " Fino ad allora resti a Palazzo Chigi solo per gli affari correnti: niente nuove grandi riforme." : "";
+    if (add && state.log[0] && state.log[0].week === state.turn) state.log[0].result += add;
+    return txt + add;
+  };
+  // Chiamata dalla risoluzione del mandato esplorativo: completa il racconto e registra la crisi.
+  function sfzAfterMandato(ctx, choice, success, text) {
+    var cause = ctx.cause || sfzRecentCause();
+    state.sfzWasPremierTurn = -99;
+    var rec = { turn: state.turn, cause: cause, outcome: "", premier: govEntityLabel(), fiducia: null };
+    if (success) {
+      var fv = sfzFiduciaVotes();
+      rec.fiducia = fv;
+      if (ctx.playerPremier || sfzPlayerPremier()) {
+        var ge = state.govEntity || {};
+        ge.reincarichi = (ge.reincarichi || 1) + 1;
+        var leader = playerLeaderName();
+        rec.outcome = "reincarico";
+        rec.premier = leader + " " + sfzOrdinal(ge.reincarichi);
+        text = "Le consultazioni si chiudono con un reincarico: il Presidente della Repubblica riaffida a " + leader + " il compito di formare il governo. " +
+          "Il vecchio governo è finito con la sfiducia; ora nasce il Governo " + rec.premier + ", con una maggioranza ricomposta" + (fv.extra > 0 ? " grazie anche a " + fv.extra + " voti arrivati da fuori dalla vecchia coalizione" : "") + ". " +
+          "Giuramento al Quirinale e nuovo voto di fiducia alla Camera: " + fv.yes + " sì, " + fv.no + " no, " + fv.abst + " astenuti. La fiducia c'è: il governo può ripartire.";
+      } else {
+        rec.outcome = "nuovo governo";
+        text += " Il nuovo esecutivo giura al Quirinale e ottiene la fiducia della Camera con " + fv.yes + " sì, " + fv.no + " no e " + fv.abst + " astenuti.";
+      }
+    } else if (ctx.semestreBianco) {
+      rec.outcome = "affari correnti";
+      if (ctx.playerPremier) text += " Resti a Palazzo Chigi, ma senza maggioranza: niente nuove riforme importanti finché il semestre non finisce.";
+    } else {
+      rec.outcome = "elezioni";
+      if (ctx.playerPremier) text += " Fino al voto resti in carica per gli affari correnti: il governo dimissionario non può avviare nuove grandi riforme.";
+    }
+    (state.govCrises = state.govCrises || []).unshift(rec);
+    if (state.govCrises.length > 30) state.govCrises.length = 30;
+    return text;
+  }
+  // La sfiducia approvata ora spiega subito cosa succederà dopo.
+  var sfzOrigNoConfMeta = resolveNoConfMetaChoice;
+  resolveNoConfMetaChoice = function (dossier, choice) {
+    var stage = dossier.noConfMeta && dossier.noConfMeta.stage;
+    if (stage === "cpu_filed" && choice.noConfAction === "resign") state.gcResignedTurn = state.turn;
+    sfzOrigNoConfMeta(dossier, choice);
+    var h = (state.noConfHistory || [])[0];
+    if (stage === "vote" && h && h.turn === state.turn && h.passed && state.resultData) {
+      var add = sfzPlayerPremier()
+        ? " Cosa succede ora: il tuo governo resta in carica solo per gli affari correnti. La prossima settimana arrivano le consultazioni al Quirinale: potrai chiedere il reincarico (governo bis, con un nuovo voto di fiducia) oppure il voto anticipato."
+        : " Cosa succede ora: il governo resta in carica solo per gli affari correnti. La prossima settimana il Presidente della Repubblica apre le consultazioni: un nuovo governo, un reincarico o il voto anticipato.";
+      state.resultData.resultText += add;
+      if (state.log[0]) state.log[0].result += add;
+    }
+  };
+  function sfzHistoryHtml() {
+    var crises = state.govCrises || [];
+    var nc = state.noConfHistory || [];
+    if (!crises.length && !nc.length) return "";
+    var oc = { "reincarico": ["good", "Reincarico"], "nuovo governo": ["warning", "Nuovo governo"], "elezioni": ["critical", "Voto anticipato"], "affari correnti": ["warning", "Affari correnti"] };
+    var rows = crises.map(function (c) {
+      var o = oc[c.outcome] || ["warning", c.outcome];
+      var steps = [];
+      if (c.cause.kind === "sfiducia") steps.push("Sfiducia approvata " + noConfAt(c.cause.chamber) + " (" + c.cause.yes + " sì, " + c.cause.no + " no)");
+      else if (c.cause.kind === "dimissioni") steps.push("Dimissioni prima del voto di sfiducia");
+      else steps.push("Maggioranza perduta");
+      steps.push("dimissioni e consultazioni al Quirinale");
+      if (c.outcome === "reincarico" || c.outcome === "nuovo governo") steps.push((c.outcome === "reincarico" ? "reincarico: Governo " : "nuovo incarico: Governo ") + fxEsc(c.premier));
+      if (c.fiducia) steps.push("fiducia: " + c.fiducia.yes + " sì, " + c.fiducia.no + " no");
+      if (c.outcome === "elezioni") steps.push("Camere sciolte, voto anticipato");
+      if (c.outcome === "affari correnti") steps.push("semestre bianco: governo per gli affari correnti");
+      return '<div class="party-row"><div class="party-row-body"><div class="party-row-head"><span class="chip ' + o[0] + '">' + o[1] + '</span> <strong>Crisi di governo</strong></div>' +
+        '<div class="party-row-sub">' + steps.join(" → ") + '. <span class="ci-hint">(settimana ' + c.turn + ' — ' + weekLabel(c.turn) + ')</span></div></div></div>';
+    });
+    var logged = {};
+    crises.forEach(function (c) { if (c.cause.kind === "sfiducia") logged[c.turn] = 1; logged[c.turn - 1] = 1; });
+    nc.forEach(function (h) {
+      if (h.passed && (logged[h.turn] || logged[h.turn + 1])) return;
+      rows.push('<div class="party-row"><div class="party-row-body"><div class="party-row-head"><span class="chip ' + (h.passed ? "critical" : "good") + '">Sfiducia ' + (h.passed ? "approvata" : "respinta") + '</span> <strong>' + fxEsc(h.proposer) + '</strong></div>' +
+        '<div class="party-row-sub">' + (h.chamber === "camera" ? "Camera" : "Senato") + ": " + h.yes + " sì, " + h.no + " no, " + h.abst + " astenuti." +
+        (h.passed ? " Il governo si è dimesso; si sono aperte le consultazioni." : " Il governo è rimasto in carica.") +
+        ' <span class="ci-hint">(settimana ' + h.turn + ' — ' + weekLabel(h.turn) + ')</span></div></div></div>');
+    });
+    return '<section aria-label="Crisi di governo"><details class="log">' +
+      '<summary>Crisi di governo e sfiducie — ' + rows.length + '<span>▾</span></summary>' +
+      '<p class="ci-hint">Come funziona: se una sfiducia passa, il governo si dimette e resta solo per gli affari correnti; il Presidente della Repubblica fa le consultazioni e sceglie tra un reincarico (governo "bis", che deve ottenere di nuovo la fiducia), un nuovo premier o il voto anticipato.</p>' +
+      '<div class="party-directory">' + rows.join("") + "</div></details></section>";
+  }
+  var sfzOrigElectionHistory = renderElectionHistoryPanel;
+  renderElectionHistoryPanel = function () { return sfzOrigElectionHistory() + sfzHistoryHtml(); };
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
