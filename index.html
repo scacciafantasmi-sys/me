@@ -51339,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "21 dicembre 2026", m: "partito", t: "Cambiare partito ha un prezzo", x: "Quando lasci il tuo partito per un altro, il vecchio partito non perdona: su Political ti accusa di tradimento e continua ad attaccarti per mesi, e in TV può diventare il tuo avversario con la prima domanda sul cambio di casacca. Gli elettori del nuovo partito diffidano: per circa 40 settimane (meno con una confluenza, di più se passi all'altro campo) perdi una parte di ogni crescita nei sondaggi. Nella pagina Partito un riquadro mostra quanto manca." },
     { d: "21 dicembre 2026", m: "partito", t: "Successione del leader: il delfino o il congresso", x: "Dai 65 anni del leader, nella pagina Partito compare la sezione Successione. Puoi scegliere un delfino tra i dirigenti: cresce accanto a te settimana dopo settimana e, quando è pronto, gli passi il testimone e continui a giocare con il nuovo leader. Oppure lasci decidere il partito con un congresso, con le percentuali dei delegati. Se il leader muore, il delfino è il primo candidato e parte con più fiducia." },
     { d: "21 dicembre 2026", m: "partito", t: "Le sfiducie ora si capiscono", x: "Quando una sfiducia passa, il gioco spiega cosa succede: il governo si dimette, resta per gli affari correnti e si aprono le consultazioni al Quirinale. Se guidi il governo, puoi chiedere il reincarico (nasce il tuo governo bis, con un nuovo voto di fiducia e i numeri in Aula), farti da parte o chiedere il voto. Nella Storia del partito c'è il registro di tutte le crisi e le sfiducie." },
     { d: "21 dicembre 2026", m: "partito", t: "Niente più appuntamenti persi", x: "Con un governo pieno di impegni alcuni appuntamenti a data fissa non arrivavano mai: il question time che prenoti, i referendum nazionali, la fine di una guerra. Ora, se slittano anche di una sola settimana, passano davanti a tutto il resto." },
@@ -69510,6 +69511,106 @@
     if (t) { state.resultData = { resultText: t, headlines: [] }; state.phase = "result"; }
     save(); render();
   });
+
+  // ---------- Cambio di partito: il vecchio partito non perdona, i nuovi elettori diffidano ----------
+  // Richiesto da un giocatore: cambiare partito non era gratis solo nei numeri del momento. Ora per 40
+  // settimane il vecchio partito ti attacca su Political («traditore»), ti sfida in TV quando capita, e
+  // gli elettori del nuovo partito diffidano: una parte di ogni crescita nei sondaggi si perde, sempre
+  // meno con il passare delle settimane. Nella pagina Partito un riquadro dice quanto manca.
+  var TC_WEEKS = 40;
+  function tcState() { var p = state.player, t = p && p.turncoat; return t && state.turn < t.until ? t : null; }
+  function tcLeft(t) { return Math.max(0, t.until - state.turn); }
+  function tcWeight(t) { return tcLeft(t) / Math.max(1, t.until - t.turn); }
+  function tcOldAlive(t) { return !!(t.oldId && partyById(t.oldId) && (state.dissolvedPartyIds || []).indexOf(t.oldId) === -1); }
+  function tcLeader() { return playerLeaderName(); }
+  function tcAttackText(t) {
+    var L = tcLeader(), N = t.newName, O = t.oldName;
+    return plPick([
+      L + " ha tradito chi l'aveva votato per " + O + ". Oggi chiede fiducia con la tessera di " + N + ": gli elettori hanno memoria.",
+      "Chi cambia casacca una volta lo rifà. Chiedete agli iscritti di " + O + " cosa pensano di " + L + ". #CambioDiCasacca",
+      "Fino a ieri " + L + " diceva l'opposto di quello che dice oggi in " + N + ". Coerenza zero.",
+      "Le idee di " + O + " restano qui. " + L + " ha scelto la poltrona, noi gli elettori.",
+      (t.crossed ? "Passare all'altro campo dopo anni di battaglie insieme: questo è trasformismo, non politica. " : "Un altro cambio di partito, un'altra promessa tradita. ") + "#Tradimento"
+    ]);
+  }
+  function tcPost(t, first) {
+    if (!tcOldAlive(t) || typeof plPush !== "function") return null;
+    var a = plPartyAuthor(t.oldId); if (!a) return null;
+    var txt = first ? "Oggi " + tcLeader() + " lascia " + t.oldName + " per " + t.newName + ". Per chi l'aveva votato è un tradimento: noi restiamo dove eravamo, con le nostre idee. #Tradimento" : tcAttackText(t);
+    var post = plPush({ author: a, text: txt, tags: ["#Tradimento", "#" + plSlug(t.oldName).replace(/^@/, "")], tone: "attacco", kind: "turncoat" });
+    try { plAddReplies(post, txt, "player"); } catch (e) {}
+    return post;
+  }
+  var tcOrigJoin = resolvePlayerJoinsParty;
+  resolvePlayerJoinsParty = function (tid) {
+    var p = state.player, oldName = p && p.name, oldFam = p && p.family, beforeSwitches = p ? (p.partySwitches || 0) : 0;
+    var r = tcOrigJoin.apply(this, arguments);
+    try {
+      if (!p || (p.partySwitches || 0) === beforeSwitches) return r;
+      var old = activeParties().filter(function (x) { return x.name === oldName; })[0];
+      var crossed = pswCrossed(oldFam, p.family);
+      var t = p.turncoat = { turn: state.turn, until: state.turn + (p.partyHistory && p.partyHistory.length && p.partyHistory[p.partyHistory.length - 1].merger ? Math.round(TC_WEEKS / 2) : TC_WEEKS) + (crossed ? 12 : 0), oldId: old ? old.id : null, oldName: oldName, newName: p.name, crossed: crossed, lastPoll: p.sondaggi || 0, lost: 0, attacks: 0 };
+      if (t.oldId && state.partyRelations) state.partyRelations[t.oldId] = Math.min(state.partyRelations[t.oldId] || 12, 8);
+      if (tcPost(t, true)) t.attacks++;
+      var add = " " + (t.oldId ? t.oldName + " non la prende bene: su Political arriva subito l'accusa di tradimento, e per un po' ti attaccherà ogni volta che può." : "") +
+        " Gli elettori di " + p.name + " ti guardano con diffidenza: per circa " + Math.round((t.until - state.turn) / 4.3) + " mesi una parte della tua crescita nei sondaggi andrà persa.";
+      if (state.resultData) state.resultData.resultText += add;
+      if (state.log[0]) state.log[0].result += add;
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var tcOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var p = state.player, t = tcState(), before = p ? (p.sondaggi || 0) : 0;
+    var r = await tcOrigCore.apply(this, arguments);
+    try {
+      p = state.player; t = t && tcState();
+      if (t) {
+        var w = tcWeight(t), gain = (p.sondaggi || 0) - before;
+        if (gain > 0) { var cut = gain * (0.15 + 0.3 * w); p.sondaggi = Math.max(0.3, p.sondaggi - cut); t.lost += cut; }
+        if (tcOldAlive(t) && Math.random() < 0.12 + 0.3 * w) {
+          if (tcPost(t, false)) {
+            t.attacks++;
+            p.reputazione = clamp((p.reputazione || 50) - rand(0.2, 0.8) * w, 0, 100);
+            if (p.leaderTrust !== undefined && !p.playerIsLeader) p.leaderTrust = clamp(p.leaderTrust - rand(0, 0.6), 0, 100);
+          }
+        }
+      } else if (p && p.turncoat && !p.turncoat.closed && state.turn >= p.turncoat.until) {
+        p.turncoat.closed = true;
+        state.log.unshift({ week: state.turn, title: "Il passato è passato", choiceLabel: "", result: "Sono passate le settimane più difficili dopo il cambio di partito: gli elettori di " + p.name + " ora ti considerano dei loro, e " + p.turncoat.oldName + " ha smesso di nominarti a ogni occasione.", headlines: [], type: "partito", cat: "Partito" });
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  // In TV il vecchio partito è l'avversario più probabile, e la prima domanda è sul cambio di casacca.
+  var tcOrigOpp = tsOpponent;
+  tsOpponent = function () { var t = tcState(); if (t && tcOldAlive(t) && Math.random() < 0.35 + 0.4 * tcWeight(t)) return t.oldId; return tcOrigOpp.apply(this, arguments); };
+  var tcOrigTsBuild = tsBuild;
+  tsBuild = function () {
+    var r = tcOrigTsBuild.apply(this, arguments);
+    try {
+      var t = tcState(), sc = state.tsShow;
+      if (t && sc && sc.rounds && sc.rounds[0] && sc.opp === t.oldId) {
+        var O = plShort(t.oldId);
+        sc.rounds[0].q = "Partiamo da lei: fino a " + Math.max(1, Math.round((state.turn - t.turn) / 4.3)) + " mesi fa era in " + t.oldName + ", oggi è in " + t.newName + ". Perché gli elettori dovrebbero fidarsi?";
+        sc.rounds[0].kind = "fiducia"; sc.rounds[0].metric = null; sc.rounds[0].num = false;
+        sc.rounds[0].jab = plPick(["Lo dico con rispetto: chi ha tradito i propri elettori una volta non può dare lezioni a nessuno.", "Noi siamo rimasti dove eravamo. Qualcuno ha preferito la poltrona.", "Gli iscritti di " + O + " si ricordano bene chi li ha lasciati da un giorno all'altro."]);
+        sc.tcDuel = true;
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  function tcPanelHtml() {
+    var t = tcState(); if (!t) return "";
+    var left = tcLeft(t), pct = Math.round(tcWeight(t) * 100);
+    return '<section aria-label="Dopo il cambio di partito"><details class="log" open><summary>Dopo il cambio di partito — ' + left + ' settiman' + (left === 1 ? "a" : "e") + '<span>▾</span></summary>' +
+      '<p class="ci-hint">Hai lasciato <strong>' + fxEsc(t.oldName) + "</strong> per " + fxEsc(t.newName) + (t.crossed ? ", passando all'altro campo" : "") + ". Gli elettori diffidano: oggi perdi circa il " + Math.round(15 + 30 * tcWeight(t)) + "% di ogni crescita nei sondaggi (finora " + fmt1(t.lost) + " punti), sempre meno con il passare delle settimane." +
+      (tcOldAlive(t) ? " " + fxEsc(t.oldName) + " ti ha attaccato " + t.attacks + (t.attacks === 1 ? " volta" : " volte") + " su Political e può sfidarti in TV." : "") + "</p>" +
+      '<div style="height:8px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;margin:.3rem 0 .2rem"><div style="height:100%;width:' + pct + '%;background:#e0605a"></div></div>' +
+      '<p class="ci-hint">Diffidenza: ' + pct + "%</p></details></section>";
+  }
+  var tcOrigCorrPanel = renderCorrentiPanel;
+  renderCorrentiPanel = function () { return tcPanelHtml() + (tcOrigCorrPanel.apply(this, arguments) || ""); };
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
