@@ -51339,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "21 dicembre 2026", m: "partito", t: "Successione del leader: il delfino o il congresso", x: "Dai 65 anni del leader, nella pagina Partito compare la sezione Successione. Puoi scegliere un delfino tra i dirigenti: cresce accanto a te settimana dopo settimana e, quando è pronto, gli passi il testimone e continui a giocare con il nuovo leader. Oppure lasci decidere il partito con un congresso, con le percentuali dei delegati. Se il leader muore, il delfino è il primo candidato e parte con più fiducia." },
     { d: "21 dicembre 2026", m: "partito", t: "Le sfiducie ora si capiscono", x: "Quando una sfiducia passa, il gioco spiega cosa succede: il governo si dimette, resta per gli affari correnti e si aprono le consultazioni al Quirinale. Se guidi il governo, puoi chiedere il reincarico (nasce il tuo governo bis, con un nuovo voto di fiducia e i numeri in Aula), farti da parte o chiedere il voto. Nella Storia del partito c'è il registro di tutte le crisi e le sfiducie." },
     { d: "21 dicembre 2026", m: "partito", t: "Niente più appuntamenti persi", x: "Con un governo pieno di impegni alcuni appuntamenti a data fissa non arrivavano mai: il question time che prenoti, i referendum nazionali, la fine di una guerra. Ora, se slittano anche di una sola settimana, passano davanti a tutto il resto." },
     { d: "19 dicembre 2026", m: "partito", t: "Riforme costituzionali: il partito non vota più compatto", x: "Se la riforma è lontana dalle idee delle tue correnti, una parte dei tuoi parlamentari vota contro e al referendum fa campagna per il NO. Puoi imporre la disciplina di partito (costa fiducia nel leader) e fondare una tua corrente, sempre fedele. Le letture della riforma ora arrivano davvero nel dossier settimanale. L'intervista e il palco mostrano il nome del leader, non del partito." },
@@ -69336,6 +69337,179 @@
   }
   var sfzOrigElectionHistory = renderElectionHistoryPanel;
   renderElectionHistoryPanel = function () { return sfzOrigElectionHistory() + sfzHistoryHtml(); };
+
+  // ---------- Successione del leader: il delfino o il congresso ----------
+  // Richiesto da un giocatore: con un leader anziano, poter preparare per tempo chi verrà dopo. Dai 65
+  // anni nella pagina Partito compare la sezione Successione: scegli un delfino (cresce settimana dopo
+  // settimana e può ricevere il testimone quando vuoi) oppure lasci che sia il partito a scegliere con un
+  // congresso. Se il leader muore, il delfino è il primo candidato e parte con più fiducia.
+  var SUC_MIN_AGE = 65;
+  function sucActive() {
+    var p = state.player;
+    return !!(p && p.playerIsLeader && (!state.mode || state.mode === "party") && !p.leaderDeceasedPending && (leaderAge(p) >= SUC_MIN_AGE || p.delfino || p.sucMode));
+  }
+  function sucPool() {
+    var p = state.player;
+    if (!p.sucPool || state.turn - (p.sucPoolTurn || 0) > 26) { p.sucPool = ldCandidates().slice(0, 4); p.sucPoolTurn = state.turn; }
+    return p.sucPool;
+  }
+  function sucDelfinoAge(d) { return Math.round(d.age + Math.max(0, state.turn - d.since) / 52); }
+  function sucPickDelfino(i) {
+    var p = state.player, c = sucPool()[i]; if (!c) return;
+    p.delfino = { name: c.name, age: c.age, role: c.role, traits: c.traits.slice(), trust: c.trust, since: state.turn, ready: 10 };
+    p.sucMode = "delfino"; p.successionAnnounced = true;
+    var fromCorrente = /corrente/i.test(c.role);
+    p.leaderTrust = clamp((p.leaderTrust || 60) + (fromCorrente ? 1 : -2), 0, 100);
+    var txt = p.leaderName + " indica " + c.name + " come erede: d'ora in poi sarà al suo fianco in ogni passaggio importante. " +
+      (fromCorrente ? "La sua corrente esulta, le altre prendono nota." : "Nelle correnti c'è chi storce il naso e teme di perdere peso.");
+    state.log.unshift({ week: state.turn, title: "Il delfino: " + c.name, choiceLabel: c.name, result: txt, headlines: [], type: "partito", cat: "Partito" });
+    addDiaryEntry("Il delfino", txt);
+    showSaveStatus("Delfino scelto: " + c.name);
+  }
+  function sucPartyMode() {
+    var p = state.player;
+    p.delfino = null; p.sucMode = "partito"; p.successionAnnounced = true;
+    p.leaderTrust = clamp((p.leaderTrust || 60) + 2, 0, 100);
+    var txt = p.leaderName + " annuncia che la successione sarà decisa dal partito, con un congresso aperto: nessun erede designato. Le correnti apprezzano.";
+    state.log.unshift({ week: state.turn, title: "Successione: deciderà il congresso", choiceLabel: "", result: txt, headlines: [], type: "partito", cat: "Partito" });
+    showSaveStatus("La successione la deciderà il congresso");
+  }
+  function sucDrop() {
+    var p = state.player, d = p.delfino; if (!d) return;
+    p.delfino = null; p.sucMode = null;
+    p.leaderTrust = clamp((p.leaderTrust || 60) - 3, 0, 100);
+    var txt = p.leaderName + " ritira l'investitura a " + d.name + ". Un passo indietro che nel partito fa rumore.";
+    state.log.unshift({ week: state.turn, title: "Niente più delfino", choiceLabel: d.name, result: txt, headlines: [], type: "partito", cat: "Partito" });
+  }
+  // Il nuovo leader prende il posto del vecchio: si continua a giocare con lui o lei.
+  function sucInstall(c, trust, how) {
+    var p = state.player, old = p.leaderName, oldAge = leaderAge(p);
+    var yearsIn = Math.floor(Math.max(0, state.turn - (p.foundedTurn || 0)) / 52);
+    var wasPremier = !!(state.cabinet && state.cabinet.premierId === "player");
+    p.leaderName = c.name; p.ageAtFounding = c.age - yearsIn; p.leaderTraits = c.traits.slice();
+    p.leaderPhotoDataUrl = null; p.leaderCharacter = ""; p.leaderSinceTurn = state.turn;
+    p.leaderTrust = clamp(Math.round(trust), 25, 90);
+    p.successionAnnounced = false; p.delfino = null; p.sucMode = null; p.sucPool = null;
+    p.leaderAgingCooldownTurn = state.turn + 104; p.leaderHealthCrisisCooldownTurn = state.turn + 52;
+    p.primariesCooldownTurn = Math.max(p.primariesCooldownTurn || 0, state.turn + 26);
+    p.pastLeaders = (p.pastLeaders || []).concat([{ name: old, retired: state.turn, age: oldAge }]).slice(-12);
+    if (state.govEntity && state.govEntity.premierName === old) state.govEntity.premierName = c.name;
+    var text = how + (wasPremier ? " " + c.name + " giura anche come nuovo Presidente del Consiglio." : "") + " " + old + " assume la presidenza onoraria del partito. Da oggi giochi con " + c.name + ".";
+    addDiaryEntry("Passaggio di testimone", text);
+    state.log.unshift({ week: state.turn, title: "Nuovo leader: " + c.name, choiceLabel: c.name, result: text, headlines: [], type: "partito", cat: "Partito" });
+    if (!state.worldNews) state.worldNews = [];
+    state.worldNews.unshift({ cat: "Politica", text: p.name + ": " + old + " lascia la guida, il nuovo leader è " + c.name + "." });
+    if (state.worldNews.length > 6) state.worldNews.length = 6;
+    return text;
+  }
+  function sucHandover() {
+    var p = state.player, d = p.delfino; if (!d) return "";
+    var ready = d.ready, c = { name: d.name, age: sucDelfinoAge(d), traits: d.traits };
+    var how = "Passaggio di testimone in " + p.name + ": " + p.leaderName + " lascia la guida a " + d.name + ", il delfino preparato per " + Math.max(1, Math.round((state.turn - d.since) / 4.3)) + " mesi. " +
+      (ready >= 70 ? "Il partito è pronto: la transizione è morbida." : ready >= 40 ? "Qualcuno dice che è presto, ma il partito segue." : "È troppo presto: molti nel partito non conoscono ancora il nuovo leader.");
+    p.sondaggi = clamp((p.sondaggi || 0) + (ready >= 70 ? 0.3 : ready >= 40 ? 0 : -0.4), 0, 60);
+    return sucInstall(c, d.trust + ready * 0.25 - (ready < 40 ? 10 : 0), how);
+  }
+  function sucCongress() {
+    var p = state.player, pool = sucPool().slice(0, 4);
+    var scores = pool.map(function (c) { return Math.max(1, c.trust + rand(-12, 12)); });
+    var tot = scores.reduce(function (a, b) { return a + b; }, 0);
+    var res = pool.map(function (c, i) { return { c: c, pct: Math.round(scores[i] / tot * 1000) / 10 }; }).sort(function (a, b) { return b.pct - a.pct; });
+    var w = res[0];
+    var how = "Congresso di " + p.name + ": " + p.leaderName + " lascia la guida e i delegati scelgono chi verrà dopo. " +
+      res.map(function (r) { return r.c.name + " " + fmt1(r.pct) + "%"; }).join(", ") + ". Vince " + w.c.name + " (" + w.c.role.toLowerCase() + ").";
+    p.sondaggi = clamp((p.sondaggi || 0) + 0.2, 0, 60);
+    p.sucLastCongress = { turn: state.turn, res: res.map(function (r) { return { name: r.c.name, pct: r.pct }; }) };
+    return sucInstall(w.c, 50 + (w.pct - 25) * 0.8, how);
+  }
+  function sucPanelHtml() {
+    if (!sucActive()) return "";
+    var p = state.player, age = leaderAge(p), d = p.delfino;
+    var h = '<section aria-label="Successione"><details class="log" open><summary>Successione — ' + fxEsc(p.leaderName || p.name) + ", " + age + " anni<span>▾</span></summary>";
+    if (d) {
+      var r = Math.round(d.ready);
+      h += '<p class="ci-hint">Il delfino è <strong>' + fxEsc(d.name) + "</strong>, " + sucDelfinoAge(d) + " anni (" + fxEsc(d.role.toLowerCase()) + "). Cresce ogni settimana accanto al leader: più è pronto, più il passaggio sarà morbido. Se il leader dovesse mancare, sarà il primo candidato.</p>" +
+        '<div style="height:8px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;margin:.3rem 0 .6rem"><div style="height:100%;width:' + r + '%;background:var(--accent,#3b82f6)"></div></div>' +
+        '<p class="ci-hint">Preparazione: <strong>' + r + "%</strong>" + (r < 40 ? " · troppo presto, il partito non conosce ancora il delfino" : r < 70 ? " · quasi pronto" : " · pronto") + "</p>" +
+        '<div class="option-grid"><button type="button" class="option-card" data-suc-hand="1"><span class="olabel">Passa ora il testimone</span><span class="odesc">' + fxEsc(d.name) + " diventa leader e continui a giocare con lui o lei</span></button>" +
+        '<button type="button" class="option-card" data-suc-drop="1"><span class="olabel">Ritira l\'investitura</span><span class="odesc">Nel partito fa rumore: fiducia −3</span></button></div>';
+    } else if (p.sucMode === "partito") {
+      h += '<p class="ci-hint">Hai deciso che sarà il partito a scegliere, con un congresso. Puoi convocarlo quando vuoi: i delegati votano tra i dirigenti, e vince chi ha più fiducia (con qualche sorpresa).</p>' +
+        '<div class="option-grid"><button type="button" class="option-card" data-suc-congress="1"><span class="olabel">Convoca il congresso e lascia la guida</span><span class="odesc">Candidati: ' + sucPool().map(function (c) { return fxEsc(c.name); }).join(", ") + "</span></button>" +
+        '<button type="button" class="option-card" data-suc-pickmode="1"><span class="olabel">Scegli tu un delfino</span><span class="odesc">Torna alla scelta dell\'erede</span></button></div>';
+    } else {
+      h += '<p class="ci-hint">Il leader ha ' + age + " anni: nel partito si parla di chi verrà dopo. Puoi preparare un delfino, che cresce accanto a te e riceverà il testimone quando lo deciderai, oppure lasciare la scelta al partito con un congresso.</p>" +
+        '<div class="option-grid">' + sucPool().map(function (c, i) {
+          var tr = c.traits.map(function (id) { var t = leaderTraitById(id); return t ? t.label : id; }).join(", ");
+          return '<button type="button" class="option-card" data-suc-pick="' + i + '"><span class="olabel">' + fxEsc(c.name) + ", " + c.age + ' anni</span><span class="odesc">' + fxEsc(c.role) + " · " + fxEsc(tr) + " · fiducia " + c.trust + "%</span></button>";
+        }).join("") +
+        '<button type="button" class="option-card" data-suc-party="1"><span class="olabel">Lascia scegliere il partito</span><span class="odesc">Nessun erede: deciderà un congresso. Le correnti apprezzano (fiducia +2)</span></button></div>';
+    }
+    return h + "</details></section>";
+  }
+  var ldOrigCandidatesForSuc = ldCandidates;
+  ldCandidates = function () {
+    var p = state.player, out = ldOrigCandidatesForSuc.apply(this, arguments), d = p && p.delfino;
+    // il leader della corrente generica ha un nome segnaposto ("La segreteria di partito"): non è una persona
+    out = out.filter(function (c) { return !/generica/i.test(c.role) && !/^(la|il|lo|l')\s/i.test(c.name); });
+    var extraRoles = [["Vicesegretario/a del partito", "La scelta della continuità"], ["Responsabile organizzativo", "Conosce i circoli e gli iscritti"], ["Presidente del partito", "Una figura di garanzia, rispettata da tutti"]];
+    for (var k = 0; out.length < 4 && k < extraRoles.length; k++) {
+      if (out.some(function (c) { return c.role === extraRoles[k][0]; })) continue;
+      out.push({ name: generateStaffName(), role: extraRoles[k][0], hint: extraRoles[k][1], age: Math.round(rand(38, 62)), traits: ldRandomTraits(), trust: Math.round(rand(52, 64)) });
+    }
+    if (!d) return out;
+    out = out.filter(function (c) { return c.name !== d.name; }).slice(0, 3);
+    out.unshift({ name: d.name, role: "Il delfino scelto dal leader", hint: "Preparato per " + Math.max(1, Math.round((state.turn - d.since) / 4.3)) + " mesi", age: sucDelfinoAge(d), traits: d.traits.slice(), trust: Math.round(clamp(d.trust + d.ready * 0.25, 30, 85)) });
+    return out;
+  };
+  var sucOrigLdStart = ldStart;
+  ldStart = function () { var d = state.player && state.player.delfino; sucOrigLdStart.apply(this, arguments); if (d && state.leaderDeath) state.leaderDeath.heir = true; state.player.delfino = null; state.player.sucMode = null; state.player.sucPool = null; };
+  var sucOrigAging = buildLeaderAgingDossier;
+  buildLeaderAgingDossier = function () {
+    var dd = sucOrigAging.apply(this, arguments), p = state.player;
+    dd.choices.forEach(function (c) { if (c.successionAnnounced) c.hint = "Rassicura il partito; nella pagina Partito, sezione Successione, scegli il delfino o lascia decidere il congresso"; });
+    if (p.delfino) dd.choices.splice(2, 0, { label: "Passa il testimone a " + p.delfino.name, hint: "Il delfino diventa leader e continui a giocare con lui o lei", sucHandover: true, effects: {}, result: "" });
+    return dd;
+  };
+  var sucOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    if (choice && choice.sucHandover) {
+      var t = sucHandover();
+      state.resultData = { resultText: t, headlines: [] };
+      return;
+    }
+    return sucOrigResolve.apply(this, arguments);
+  };
+  var sucOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await sucOrigCore.apply(this, arguments);
+    try {
+      var p = state.player, d = p && p.delfino;
+      if (d && p.playerIsLeader) {
+        d.ready = clamp(d.ready + rand(0.8, 2.0) + ((p.leaderTrust || 50) > 60 ? 0.3 : 0), 0, 100);
+        if (d.ready >= 100 && !d.impatient && leaderAge(p) >= 72 && Math.random() < 0.04) {
+          d.impatient = true;
+          state.log.unshift({ week: state.turn, title: d.name + " scalpita", choiceLabel: "", result: "In un'intervista " + d.name + " dice che è arrivato il suo momento per guidare il partito. Nessuno lo dice apertamente, ma il messaggio è chiaro: è ora del passaggio di testimone.", headlines: [], type: "partito", cat: "Partito" });
+        }
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var sucOrigCorrPanel = renderCorrentiPanel;
+  renderCorrentiPanel = function () { return (sucOrigCorrPanel.apply(this, arguments) || "") + sucPanelHtml(); };
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-suc-pick],[data-suc-party],[data-suc-drop],[data-suc-hand],[data-suc-congress],[data-suc-pickmode]");
+    if (!b || !state || !state.player) return;
+    var t = null;
+    if (b.hasAttribute("data-suc-pick")) sucPickDelfino(+b.getAttribute("data-suc-pick"));
+    else if (b.hasAttribute("data-suc-party")) sucPartyMode();
+    else if (b.hasAttribute("data-suc-drop")) sucDrop();
+    else if (b.hasAttribute("data-suc-pickmode")) { state.player.sucMode = null; }
+    else if (b.hasAttribute("data-suc-hand")) t = sucHandover();
+    else if (b.hasAttribute("data-suc-congress")) t = sucCongress();
+    if (t) { state.resultData = { resultText: t, headlines: [] }; state.phase = "result"; }
+    save(); render();
+  });
 
   // ---------- Il dossier settimanale come fascicolo riservato ----------
   // Richiesto dall'autore: «il dossier settimanale miglioriamolo e rendiamolo più figo». Stessi dati e stessi
