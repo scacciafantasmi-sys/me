@@ -51339,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "21 dicembre 2026", m: "partito", t: "Il tavolo della coalizione per regionali e comunali", x: "Prima di ogni elezione regionale, e delle comunali nelle grandi città o dove hai una sezione, i leader della tua coalizione si siedono al tavolo per scegliere un nome comune: puoi proporre il tuo, sostenere quello di un alleato, trovare una candidatura civica o andare al voto senza la coalizione, dividendo i voti. Gli alleati tengono il conto: se il tuo partito guida già molte più regioni e città di quanto pesa, ti diranno «stavolta tocca a noi». Anche tra i partiti guidati dal computer le presidenze ora ruotano, invece di andare sempre al più grande. E nella pagina Territorio c'è la nuova sezione «Da Roma»: detta la linea alle tue regioni, cambia chi le guida, convoca un vertice con gli alleati e, da premier, manda fondi da Palazzo Chigi." },
     { d: "21 dicembre 2026", m: "partito", t: "Sei animazioni nuove", x: "Nella notte elettorale la mappa d'Italia si colora regione per regione mentre arrivano le proiezioni, fino al risultato definitivo. I voti in Aula passano dal tabellone elettronico: le luci verdi, rosse e gialle si accendono una a una, con il conto dei franchi tiratori. Al giuramento al Quirinale c'è la stretta di mano e i ministri arrivano in fila. Quando una missione spaziale riesce parte il razzo, con il conto alla rovescia. Dopo ogni scelta che muove i tuoi sondaggi, la linea si allunga e compare la causa (per esempio «Scandalo −1,2»). E aprendo la pagina Stampa la prima pagina della settimana arriva girando, come nei film in bianco e nero." },
     { d: "21 dicembre 2026", m: "partito", t: "Cambiare partito ha un prezzo", x: "Quando lasci il tuo partito per un altro, il vecchio partito non perdona: su Political ti accusa di tradimento e continua ad attaccarti per mesi, e in TV può diventare il tuo avversario con la prima domanda sul cambio di casacca. Gli elettori del nuovo partito diffidano: per circa 40 settimane (meno con una confluenza, di più se passi all'altro campo) perdi una parte di ogni crescita nei sondaggi. Nella pagina Partito un riquadro mostra quanto manca." },
     { d: "21 dicembre 2026", m: "partito", t: "Successione del leader: il delfino o il congresso", x: "Dai 65 anni del leader, nella pagina Partito compare la sezione Successione. Puoi scegliere un delfino tra i dirigenti: cresce accanto a te settimana dopo settimana e, quando è pronto, gli passi il testimone e continui a giocare con il nuovo leader. Oppure lasci decidere il partito con un congresso, con le percentuali dei delegati. Se il leader muore, il delfino è il primo candidato e parte con più fiducia." },
@@ -70660,6 +70661,317 @@
       "@media (prefers-reduced-motion:reduce){.ax-paper-ov{display:none}.ax-reg.on,.ax-l,.ax-new,.ax-dot,.ax-tag,.ax-min,.ax-rocket{animation:none!important;stroke-dashoffset:0!important}}";
     document.head.appendChild(css);
   })();
+
+
+  // ---------- Il tavolo della coalizione: un nome comune per ogni regionale e comunale ----------
+  // Richiesto da un giocatore: prima vinceva sempre il partito più grande della coalizione, regione dopo
+  // regione e città dopo città (in un salvataggio: 58 capoluoghi su 64 allo stesso partito). Ora:
+  // - prima di ogni regionale, e delle comunali nelle grandi città (o dove hai una sezione), i leader
+  //   della coalizione si siedono al tavolo e scelgono un candidato comune: il tuo, quello di un alleato,
+  //   un civico o la corsa da soli (che divide il voto);
+  // - gli alleati tengono il conto: se il tuo partito guida già molte più regioni e città di quanto pesa
+  //   nella coalizione, diranno «stavolta tocca a noi»;
+  // - anche tra i partiti CPU le candidature ruotano, invece di andare sempre allo stesso;
+  // - da Roma puoi seguire le regioni della coalizione: dettare la linea, cambiare il presidente del tuo
+  //   partito, convocare un vertice con gli alleati e, da premier, mandare fondi.
+  var TCO_BIG_CITIES = ["Roma", "Milano", "Napoli", "Torino", "Bologna", "Firenze", "Bari", "Venezia", "Genova", "Palermo"];
+  function tcoOn() { var p = state.player; return !!(p && !state.career && !state.era && !state.regime && (!state.mode || state.mode === "party") && p.formationComplete !== false); }
+  function tcoBloc() { try { var b = imBlocOf("player"); return b && b.members && b.members.length >= 2 ? b : null; } catch (e) { return null; } }
+  function tcoName(id) { return id === "player" ? state.player.name : ((partyById(id) || {}).name || id); }
+  function tcoShort(id) { return id === "player" ? (state.player.short || state.player.name) : ((partyById(id) || {}).short || tcoName(id)); }
+  function tcoHeld(pid) {
+    var reg = 0, cit = 0;
+    if (state.regions) Object.keys(state.regions).forEach(function (k) { var r = state.regions[k]; if ((r.playerGoverns ? "player" : r.governorPartyId) === pid) reg++; });
+    if (state.imCities) Object.keys(state.imCities).forEach(function (k) { if (state.imCities[k].partyId === pid) cit++; });
+    return { reg: reg, cit: cit, w: reg + cit / 4 };
+  }
+  // Quanto un partito è "in credito" o "in debito" di candidature nella sua coalizione: quota di posti
+  // guidati meno quota di voti. Positivo = ne ha già più di quanto gli spetterebbe.
+  function tcoOverHeld(pid, members) {
+    var tw = 0, tp = 0;
+    members.forEach(function (m) { tw += tcoHeld(m).w; tp += imPollOf(m); });
+    if (!tw || !tp) return 0;
+    return tcoHeld(pid).w / tw - imPollOf(pid) / tp;
+  }
+  // Rotazione: tra i partiti di uno schieramento vincente, chi guida è pesato sui voti ma frenato da
+  // quanti posti ha già.
+  function tcoRotPick(members, exclude) {
+    var pool = members.filter(function (m) { return m !== exclude && imPollOf(m) >= 1; });
+    if (!pool.length) return members[0];
+    var ws = pool.map(function (m) { return imPollOf(m) / Math.pow(1 + tcoHeld(m).w, 1.15); });
+    var t = ws.reduce(function (a, b) { return a + b; }, 0), x = Math.random() * t;
+    for (var i = 0; i < pool.length; i++) { x -= ws[i]; if (x <= 0) return pool[i]; }
+    return pool[pool.length - 1];
+  }
+  function tcoSource(regionId, city) {
+    var cs = (typeof ITALY_LOCATIONS !== "undefined" ? ITALY_LOCATIONS : []).filter(function (l) { return l.region === regionId && l.name !== city; });
+    var r = Math.random();
+    if (city) return r < 0.5 ? "Dalla giunta uscente" : r < 0.8 ? "Dal consiglio comunale" : "Dal mondo delle imprese";
+    return r < 0.45 && cs.length ? "Sindaco di " + cs[Math.floor(Math.random() * cs.length)].name : r < 0.75 ? "Dal consiglio regionale" : "Dal Parlamento";
+  }
+
+  // --- Il dossier del tavolo ---
+  function tcoTableDossier(kind, place, regionId, weeks) {
+    var b = tcoBloc(); if (!b) return null;
+    var p = state.player, city = kind === "comune" ? place : null;
+    var est = imEstimate(regionId, city), local = {};
+    est.forEach(function (x) { local[x.id] = x.v; });
+    var allies = b.members.filter(function (m) { return m !== "player" && (local[m] || 0) > 0.3; }).sort(function (x, y) { return (local[y] || 0) - (local[x] || 0); });
+    if (!allies.length) return null;
+    var ally = allies[0], blocV = b.members.reduce(function (s, m) { return s + (local[m] || 0); }, 0) || 1;
+    var mine = (local.player || 0) / blocV, over = tcoOverHeld("player", b.members), allyOver = tcoOverHeld(ally, b.members);
+    var accept = clamp(0.5 + (mine - 0.5) * 0.9 - Math.max(0, over) * 0.9 + Math.max(0, allyOver) * 1.2, 0.15, 0.93);
+    var hm = tcoHeld("player"), ha = tcoHeld(ally);
+    var myCand = { name: generateStaffName(), source: tcoSource(regionId, city) }, allyCand = { name: generateStaffName(), source: tcoSource(regionId, city) }, civ = { name: generateStaffName(), source: city ? "Dal mondo dell'università" : "Dalla magistratura" };
+    var what = kind === "comune" ? "il Comune di " + place : "la Regione " + place;
+    var balance = b.members.filter(function (m) { return imPollOf(m) >= 1; }).map(function (m) { var h = tcoHeld(m); return tcoShort(m) + " " + h.reg + " regioni e " + h.cit + " città"; }).join(", ");
+    var claim = over > 0.12 ? " Gli alleati te lo dicono chiaro: «Guidate già più di quanto pesate. Stavolta tocca a noi»." : allyOver > 0.12 ? " Stavolta sono gli alleati ad avere già molto: hai buoni argomenti per chiedere il nome." : "";
+    return {
+      id: "ai_dynamic", kind: "situazione", localDynamic: false, cat: kind === "comune" ? "Elezioni Comunali" : "Elezioni Regionali",
+      eyebrow: "Tavolo della coalizione · " + b.label + " · si vota tra " + weeks + " settiman" + (weeks === 1 ? "a" : "e"),
+      title: "Chi candidiamo per " + what + "?",
+      brief: "I leader di " + b.label + " si riuniscono per scegliere un nome comune. Qui la coalizione vale il " + fmt1(blocV) + "% (" + b.members.filter(function (m) { return (local[m] || 0) > 0.3; }).map(function (m) { return tcoShort(m) + " " + fmt1(local[m]); }).join(", ") + "). " +
+        "Chi guida oggi, nella coalizione: " + balance + "." + claim + " Un nome unitario porta tutti i voti della coalizione; andare al voto divisi li disperde.",
+      tcoTable: { kind: kind, place: place, region: regionId, ally: ally, accept: accept, my: myCand, al: allyCand, civ: civ },
+      choices: [
+        { label: "Proponi il nome del tuo partito: " + myCand.name, hint: myCand.source + " · gli alleati accettano circa al " + Math.round(accept * 100) + "%. Se dicono no, decidono loro", tco: "mine", effects: {}, result: "" },
+        { label: "Sostieni il nome di " + tcoShort(ally) + ": " + allyCand.name, hint: allyCand.source + " · la coalizione si rafforza e " + tcoShort(ally) + " se lo ricorderà", tco: "ally", effects: {}, result: "" },
+        { label: "Proponi una candidatura civica: " + civ.name, hint: civ.source + " · nessun partito prevale, piace agli elettori moderati. Gli alleati di solito accettano", tco: "civ", effects: {}, result: "" },
+        { label: "Vai al voto senza la coalizione", hint: "Niente accordo: la coalizione si divide e il voto si disperde. Gli alleati non la prenderanno bene e, se succede spesso, l'alleanza può saltare", tco: "solo", effects: {}, result: "" }
+      ]
+    };
+  }
+  function tcoStore(t, pick) {
+    pick.turn = state.turn;
+    if (t.kind === "comune") { var c = state.imCities && state.imCities[t.place]; if (c) c.tcoPick = pick; }
+    else { var r = state.regions && state.regions[t.place]; if (r) r.tcoPick = pick; }
+  }
+  function tcoTrust(d) { var p = state.player; if (p.allianceId && state.coalitionTrust && state.coalitionTrust[p.allianceId] !== undefined) state.coalitionTrust[p.allianceId] = clamp(state.coalitionTrust[p.allianceId] + d, 0, 100); }
+  function tcoRel(id, d) { if (!state.partyRelations) state.partyRelations = {}; state.partyRelations[id] = clamp((state.partyRelations[id] === undefined ? 50 : state.partyRelations[id]) + d, 0, 100); }
+  function tcoResolveTable(dossier, choice) {
+    var t = dossier.tcoTable, A = tcoShort(t.ally), txt;
+    if (choice.tco === "mine") {
+      if (Math.random() < t.accept) { tcoStore(t, { partyId: "player", name: t.my.name, source: t.my.source }); tcoTrust(-1); txt = "Il tavolo si chiude con il tuo nome: " + t.my.name + " (" + t.my.source.charAt(0).toLowerCase() + t.my.source.slice(1) + ") avrà il sostegno di tutta la coalizione. " + A + " accetta, ma mette agli atti che la prossima volta tocca a loro."; }
+      else { tcoStore(t, { partyId: t.ally, name: t.al.name, source: t.al.source, imposed: true }); tcoTrust(-3); tcoRel(t.ally, -3); txt = "Gli alleati dicono no: «Guidate già troppo». La coalizione sceglie " + t.al.name + " (" + A + "). Il tuo partito sosterrà la candidatura, ma la trattativa lascia qualche ruggine."; }
+    } else if (choice.tco === "ally") { tcoStore(t, { partyId: t.ally, name: t.al.name, source: t.al.source }); tcoTrust(4); tcoRel(t.ally, 5); txt = "Fai un passo indietro e sostieni " + t.al.name + " (" + A + "): la coalizione si presenta unita e gli alleati apprezzano la generosità."; }
+    else if (choice.tco === "civ") {
+      if (Math.random() < 0.85) { tcoStore(t, { partyId: t.ally, name: t.civ.name, source: t.civ.source, civic: true }); tcoTrust(2); txt = "Il tavolo trova la quadra su una candidatura civica: " + t.civ.name + " (" + t.civ.source.toLowerCase() + "). Nessun partito prevale, la coalizione è unita."; }
+      else { tcoStore(t, { partyId: t.ally, name: t.al.name, source: t.al.source, imposed: true }); tcoTrust(-1); txt = A + " non si fida della candidatura civica e impone il suo nome: " + t.al.name + ". Il tuo partito sostiene la scelta."; }
+    } else { tcoStore(t, { partyId: "player", name: t.my.name, source: t.my.source, split: true, allyName: t.al.name }); tcoTrust(-8); tcoRel(t.ally, -8); txt = "Niente accordo: il tuo partito va al voto con " + t.my.name + ", mentre " + A + " candida " + t.al.name + ". La coalizione si presenta divisa e gli avversari ringraziano."; }
+    state.log.unshift({ week: state.turn, title: "Tavolo della coalizione: " + t.place, choiceLabel: choice.label, result: txt, headlines: [], type: "locale", cat: dossier.cat });
+    state.resultData = { resultText: txt, headlines: [] };
+  }
+
+  // --- Il voto con il candidato scelto al tavolo ---
+  function tcoVote(regionId, city, pick) {
+    var b = tcoBloc() || { key: "p_player", label: state.player.name, members: ["player"] };
+    var est = imEstimate(regionId, city), byB = imByBloc(est), local = {};
+    est.forEach(function (x) { local[x.id] = x.v; });
+    var mineKey = imBlocOf("player").key, rows = [];
+    byB.forEach(function (bl) { if (bl.key !== mineKey) rows.push({ key: bl.key, label: bl.label, color: bl.color, v: bl.v + rand(-2.5, 2.5) }); });
+    var cand = pick.civic ? 2 : pick.imposed ? -0.5 : 0, coalV = b.members.reduce(function (s, m) { return s + (local[m] || 0); }, 0);
+    if (pick.split && tcoBloc()) {
+      var mineV = local.player || 0;
+      rows.push({ key: "me", label: tcoShort("player") + " (senza coalizione)", color: state.player.color, v: mineV * 1.05 + rand(-1.5, 1.5), mine: true });
+      rows.push({ key: "al", label: "Alleati senza di te", color: (partyById(b.members.filter(function (m) { return m !== "player"; })[0]) || {}).color || "#888", v: (coalV - mineV) * 0.95 + rand(-1.5, 1.5), ally: true });
+    } else rows.push({ key: "me", label: b.label, color: imBlocOf("player").color, v: coalV + cand + rand(-2.5, 2.5), mine: true });
+    var tot = rows.reduce(function (s, r) { return s + Math.max(0.5, r.v); }, 0);
+    rows.forEach(function (r) { r.pct = Math.max(0.5, r.v) / tot * 100; });
+    rows.sort(function (x, y) { return y.pct - x.pct; });
+    return { rows: rows, win: rows[0] };
+  }
+  function tcoRankHtml(rows, pick) {
+    return rows.slice(0, 4).map(function (r) { return "<span style=\"color:" + r.color + "\">■</span> " + fxEsc(r.label) + (r.mine ? " — " + fxEsc(pick.name) : r.ally ? " — " + fxEsc(pick.allyName || "") : "") + " " + fmt1(r.pct) + "%"; }).join("<br>");
+  }
+  function tcoOtherBlocParty(key) {
+    var bl = presidentialBlocs().filter(function (x) { return x.id === key; })[0];
+    if (bl) return tcoRotPick(bl.members.filter(function (m) { return m !== "player"; }));
+    return key.indexOf("p_") === 0 ? key.slice(2) : activeParties()[0].id;
+  }
+  function tcoResolveRegion(regionId, pick) {
+    var r = state.regions[regionId], p = state.player, v = tcoVote(regionId, null, pick), w = v.win, txt, govPid;
+    var wasMine = !!r.playerGoverns;
+    if (w.mine) govPid = pick.partyId;
+    else if (w.ally) govPid = tcoRotPick(tcoBloc().members, "player");
+    else govPid = tcoOtherBlocParty(w.key);
+    r.lastElectionTurn = state.turn;
+    r.nextElectionTurn = state.turn + REGIONAL_ELECTION_CYCLE_WEEKS + Math.floor(Math.random() * 15) - 7;
+    r.tcoPick = null; r.tcoCivic = null;
+    if (govPid === "player") {
+      r.playerGoverns = true; r.playerIsGovernor = false; r.governorPartyId = "player"; r.governorFamilyId = p.family;
+      var dl = generateRegionalDelegate(regionId); r.regionalLeaderName = w.mine ? pick.name : dl.name; r.regionalLeaderSource = w.mine ? pick.source : dl.source; r.regionalLeaderTraits = dl.traits; r.regionalLeaderSkill = dl.skill;
+      if (!p.regionsWon) p.regionsWon = {}; p.regionsWon[regionId] = true;
+    } else {
+      r.playerGoverns = false; r.playerIsGovernor = false; r.regionalLeaderName = null; r.regionalLeaderSource = null; r.regionalLeaderTraits = null; r.regionalLeaderSkill = 0;
+      r.governorPartyId = govPid; r.governorFamilyId = (partyById(govPid) || {}).familyId || r.governorFamilyId;
+      if (w.mine) { r.imPres = pick.name; r.imStamp = govPid + "|" + state.turn; r.imGiunta = null; if (pick.civic) r.tcoCivic = pick.name; }
+    }
+    r.approvalLocal = w.mine ? 55 : 50;
+    txt = (w.mine ? "Vince " + pick.name + (pick.civic ? ", candidatura civica di tutta la coalizione" : " (" + tcoShort(pick.partyId) + ")") + ": guiderà la Regione " + regionId + "."
+      : (pick.split ? "La coalizione divisa perde la Regione " + regionId + ": vince " + w.label + "." : "La coalizione perde in " + regionId + ": vince " + w.label + ".")) +
+      (wasMine && govPid !== "player" ? " Il tuo partito non guida più la regione." : "");
+    if (w.mine && pick.partyId === "player") { p.reputazione = clamp(p.reputazione + rand(2, 5), 0, 100); p.visibilita = clamp(p.visibilita + rand(3, 6), 0, 100); }
+    if (w.mine && pick.partyId !== "player") tcoTrust(2);
+    if (!w.mine && pick.split) p.reputazione = clamp(p.reputazione - rand(1, 3), 0, 100);
+    var full = txt + "<br><br><strong>Risultato in " + regionId + ":</strong><br>" + tcoRankHtml(v.rows, pick);
+    state.log.unshift({ week: state.turn, title: "Elezioni Regionali — " + regionId, choiceLabel: regionId, result: full, headlines: [], type: "locale", cat: "Elezioni Regionali" });
+    try { addRegionalNews(regionId, txt); } catch (e) {}
+    if (state.worldNews) { state.worldNews.unshift({ cat: "Elezioni Regionali", text: txt }); if (state.worldNews.length > 6) state.worldNews.length = 6; }
+    return { id: "ai_dynamic", kind: "situazione", localDynamic: false, cat: "Elezioni Regionali", eyebrow: "Elezioni Regionali — " + regionId, title: w.mine ? "Vittoria in " + regionId : "Sconfitta in " + regionId, brief: full,
+      choices: [{ label: w.mine ? "Festeggia con gli alleati" : "Analizza la sconfitta con gli alleati", hint: "", effects: {}, result: w.mine ? "Una foto di gruppo della coalizione: si vince insieme." : "Un vertice a porte chiuse per capire cosa non ha funzionato." }] };
+  }
+  function tcoResolveCity(name, c, pick) {
+    var v = tcoVote(c.region, name, pick), w = v.win, prev = c.partyId, gov;
+    if (w.mine) gov = pick.partyId; else if (w.ally) gov = tcoRotPick(tcoBloc().members, "player"); else gov = tcoOtherBlocParty(w.key);
+    c.partyId = gov; c.pct = Math.round(w.pct); c.mayor = w.mine ? pick.name : generateStaffName(); c.giunta = imMakeGiunta(gov, 6, IM_ASSESS_COMUNE);
+    c.votedTurn = state.turn; c.nextTurn = state.turn + IM_COMUNALI_WEEKS; c.tcoPick = null; c.civic = !!(w.mine && pick.civic);
+    var txt = "Comunali a " + name + ": " + (w.mine ? "vince " + pick.name + (pick.civic ? " (candidatura civica della coalizione)" : " (" + tcoShort(gov) + ")") : (pick.split ? "la coalizione divisa perde, " : "") + "vince " + c.mayor + " (" + w.label + ")") + " con il " + c.pct + "%.";
+    try { addRegionalNews(c.region, txt); } catch (e) {}
+    state.log.unshift({ week: state.turn, title: "Comunali a " + name, choiceLabel: name, result: txt + "<br><br>" + tcoRankHtml(v.rows, pick), headlines: [], type: "locale", cat: "Elezioni Comunali" });
+    if (w.mine && pick.partyId !== "player") tcoTrust(1);
+    return txt;
+  }
+
+  // --- Aggancio al calendario ---
+  var tcoOrigCycle = triggerRegionalElectionCycle;
+  triggerRegionalElectionCycle = function () {
+    var mine = null;
+    try {
+      if (tcoOn() && state.regions) Object.keys(state.regions).forEach(function (id) {
+        var r = state.regions[id];
+        if (r.tcoPick && state.turn >= r.nextElectionTurn && !r.playerIsGovernor) { var d = tcoResolveRegion(id, r.tcoPick); if (!mine) mine = d; }
+      });
+    } catch (e) { if (window.console) console.error(e); }
+    var out = tcoOrigCycle.apply(this, arguments);
+    return mine || out;
+  };
+  var tcoOrigImTick = imTick;
+  imTick = function () {
+    try {
+      if (tcoOn() && state.imCities && imTick.t !== state.turn) Object.keys(state.imCities).forEach(function (n) { var c = state.imCities[n]; if (c.tcoPick && state.turn >= c.nextTurn) tcoResolveCity(n, c, c.tcoPick); });
+    } catch (e) { if (window.console) console.error(e); }
+    return tcoOrigImTick.apply(this, arguments);
+  };
+  // Rotazione anche senza di te: tra i partiti di uno schieramento vincente le presidenze ruotano.
+  var tcoOrigBg = resolveRegionalElectionBackground;
+  resolveRegionalElectionBackground = function (regionId) {
+    var out = tcoOrigBg.apply(this, arguments);
+    try {
+      var r = state.regions[regionId], bl = imBlocOf(r.governorPartyId);
+      if (bl && bl.members && bl.members.length >= 2) {
+        var pick = tcoRotPick(bl.members.filter(function (m) { return m !== "player"; }));
+        if (pick && pick !== r.governorPartyId) { r.governorPartyId = pick; r.governorFamilyId = (partyById(pick) || {}).familyId || r.governorFamilyId; }
+      }
+    } catch (e) {}
+    return out;
+  };
+  var tcoOrigPickWinner = imPickWinner;
+  imPickWinner = function (rows) {
+    var w = tcoOrigPickWinner.apply(this, arguments);
+    try {
+      var bl = w.bloc && imBlocs()[w.partyId];
+      if (bl && bl.members && bl.members.length >= 2 && state.imCities) { var pk = tcoRotPick(bl.members); if (pk) w.partyId = pk; }
+    } catch (e) {}
+    return w;
+  };
+  // Ogni settimana: la prossima tornata in cui la tua coalizione deve scegliere un nome.
+  function tcoDue() {
+    if (!tcoOn() || !tcoBloc()) return null;
+    var out = null, best = 99;
+    if (state.regions) Object.keys(state.regions).forEach(function (id) {
+      var r = state.regions[id], w = r.nextElectionTurn - state.turn;
+      if (w >= 1 && w <= 5 && !r.tcoPick && !r.playerIsGovernor && r.tcoAsked !== r.nextElectionTurn && w < best) { best = w; out = { kind: "regione", place: id, region: id, w: w }; }
+    });
+    if (!out && state.imCities && state.turn >= (state.player.tcoCityCd || 0)) {
+      var mySec = {}; try { openNuclei().forEach(function (l) { mySec[l.name] = 1; }); } catch (e) {}
+      Object.keys(state.imCities).forEach(function (n) {
+        var c = state.imCities[n], w = c.nextTurn - state.turn;
+        if ((TCO_BIG_CITIES.indexOf(n) !== -1 || mySec[n]) && w >= 1 && w <= 4 && !c.tcoPick && c.tcoAsked !== c.nextTurn && w < best) { best = w; out = { kind: "comune", place: n, region: c.region, w: w }; }
+      });
+    }
+    return out;
+  }
+  var tcoOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await tcoOrigCore.apply(this, arguments);
+    try {
+      var due = tcoDue();
+      if (due) {
+        var holder = due.kind === "regione" ? state.regions[due.place] : state.imCities[due.place];
+        holder.tcoAsked = due.kind === "regione" ? holder.nextElectionTurn : holder.nextTurn;
+        if (due.kind === "comune") state.player.tcoCityCd = state.turn + 5;
+        var d = tcoTableDossier(due.kind, due.place, due.region, due.w);
+        if (d) dqPush(d);
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var tcoOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    if (dossier && dossier.tcoTable && choice && choice.tco) { tcoResolveTable(dossier, choice); return; }
+    return tcoOrigResolve.apply(this, arguments);
+  };
+
+  // --- Da Roma: le regioni della coalizione ---
+  var TCO_ROME_CD = 8;
+  function tcoRomeHtml() {
+    if (!tcoOn() || !state.regions) return "";
+    var p = state.player, b = tcoBloc(), members = b ? b.members : ["player"], premier = !!(state.cabinet && state.cabinet.premierId === "player");
+    var rows = Object.keys(state.regions).map(function (id) { var r = state.regions[id]; return { id: id, r: r, pid: r.playerGoverns ? "player" : r.governorPartyId }; })
+      .filter(function (x) { return !x.r.playerIsGovernor && (members.indexOf(x.pid) !== -1 || premier); })
+      .sort(function (a, b2) { return (a.pid === "player" ? 0 : members.indexOf(a.pid) !== -1 ? 1 : 2) - (b2.pid === "player" ? 0 : members.indexOf(b2.pid) !== -1 ? 1 : 2) || a.id.localeCompare(b2.id); });
+    if (!rows.length) return "";
+    var bal = members.filter(function (m) { return imPollOf(m) >= 1; }).map(function (m) { var h = tcoHeld(m); return "<b>" + fxEsc(tcoShort(m)) + "</b> " + h.reg + " reg. · " + h.cit + " città (" + fmt1(imPollOf(m)) + "%)"; }).join(" — ");
+    var h = '<section aria-label="Da Roma: le regioni"><details class="log"><summary>Da Roma: le regioni ' + (b ? "della coalizione" : "del partito") + '<span>▾</span></summary>' +
+      '<p class="ci-hint">Dalla sede nazionale segui le regioni guidate dal tuo partito e dagli alleati' + (premier ? ", e da Palazzo Chigi puoi mandare fondi a qualunque regione" : "") + ". Ogni regione accetta un intervento ogni " + TCO_ROME_CD + " settimane.</p>" +
+      (b ? '<p class="ci-hint">Chi guida cosa nella coalizione: ' + bal + ". Se il tuo partito ha molto più di quanto pesa, al prossimo tavolo gli alleati chiederanno il nome.</p>" : "") +
+      '<div class="party-directory">';
+    rows.forEach(function (x) {
+      var r = x.r, mine = x.pid === "player", ally = !mine && members.indexOf(x.pid) !== -1, cd = (r.tcoRomeCd || 0) - state.turn;
+      var pres = mine ? (r.regionalLeaderName || "un esponente del partito") : (r.tcoCivic || r.imPres || "");
+      var themes = regionTrackedThemes(regionById(x.id)), worst = themes.reduce(function (w, t) { return r.metrics[t] < r.metrics[w] ? t : w; }, themes[0]);
+      var btn = function (act, lab) { return '<button type="button" class="ghost-btn" data-tco-act="' + act + '" data-tco-reg="' + fxEsc(x.id) + '"' + (cd > 0 ? " disabled" : "") + ">" + lab + "</button>"; };
+      h += '<div class="party-row" style="display:block"><div class="party-row-head"><strong>' + fxEsc(x.id) + "</strong> " + (mine ? '<span class="chip good">Tuo partito</span>' : ally ? '<span class="chip">' + fxEsc(tcoShort(x.pid)) + "</span>" : '<span class="chip warning">' + fxEsc(tcoShort(x.pid)) + "</span>") + "</div>" +
+        '<div class="party-row-sub">Alla guida: ' + fxEsc(pres) + (mine && r.regionalLeaderSkill !== undefined ? " · " + regionalDelegateSkillLabel(r.regionalLeaderSkill) : "") + " · Nodo critico: " + fxEsc(SITUATION_THEME_BY_ID[worst].label.replace("Politica — ", "")) + " " + fmt1(r.metrics[worst]) + "/10" +
+        (cd > 0 ? " · prossimo intervento tra " + cd + " sett." : "") + "</div><div style=\"display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.35rem\">" +
+        (mine ? btn("linea", "Detta la linea da Roma") + btn("cambia", "Cambia la guida della regione") : "") + (ally ? btn("vertice", "Vertice a Roma con " + fxEsc(tcoShort(x.pid))) : "") + (premier ? btn("fondi", "Fondi da Palazzo Chigi") : "") + "</div></div>";
+    });
+    return h + "</div></details></section>";
+  }
+  function tcoRomeAct(act, id) {
+    var r = state.regions[id], p = state.player; if (!r || (r.tcoRomeCd || 0) > state.turn) return;
+    var themes = regionTrackedThemes(regionById(id)), worst = themes.reduce(function (w, t) { return r.metrics[t] < r.metrics[w] ? t : w; }, themes[0]), lab = SITUATION_THEME_BY_ID[worst].label.replace("Politica — ", "").toLowerCase(), txt;
+    var pid = r.playerGoverns ? "player" : r.governorPartyId;
+    if (act === "linea") {
+      r.metrics[worst] = clamp(r.metrics[worst] + rand(0.25, 0.5), 1, 10); p.reputazione = clamp(p.reputazione + 1, 0, 100);
+      var grumble = (r.regionalLeaderSkill || 0) > 0.25 && Math.random() < 0.4; if (grumble) r.regionalLeaderSkill -= 0.05;
+      txt = "Da Roma detti la linea a " + (r.regionalLeaderName || "la presidenza regionale") + " su " + lab + " in " + id + ": la giunta regionale si allinea." + (grumble ? " Ma in regione non gradiscono la guida a distanza." : "");
+    } else if (act === "cambia") {
+      var old = r.regionalLeaderName, dl = generateRegionalDelegate(id);
+      r.regionalLeaderName = dl.name; r.regionalLeaderSource = dl.source; r.regionalLeaderTraits = dl.traits; r.regionalLeaderSkill = dl.skill;
+      p.reputazione = clamp(p.reputazione - 1, 0, 100);
+      txt = "Chiedi un passo indietro a " + (old || "la presidenza regionale") + ": al suo posto in " + id + " arriva " + dl.name + " (" + dl.source + ", " + regionalDelegateSkillLabel(dl.skill) + "). In regione qualcuno parla di commissariamento da Roma.";
+    } else if (act === "vertice") {
+      tcoTrust(2); tcoRel(pid, 4); r.metrics[worst] = clamp(r.metrics[worst] + 0.15, 1, 10);
+      txt = "Vertice a Roma con la presidenza della Regione " + id + " (" + tcoShort(pid) + "): linea comune su " + lab + " e coalizione più unita.";
+    } else if (act === "fondi") {
+      r.metrics[worst] = clamp(r.metrics[worst] + rand(0.4, 0.7), 1, 10);
+      var b = tcoBloc(), friendly = pid === "player" || (b && b.members.indexOf(pid) !== -1);
+      if (friendly) tcoTrust(1); else { tcoRel(pid, 6); tcoTrust(-1); }
+      state.consensoGoverno = clamp((state.consensoGoverno || 50) + 0.3, 0, 100);
+      txt = "Palazzo Chigi stanzia fondi straordinari per " + lab + " in " + id + "." + (friendly ? "" : " La regione è governata da " + tcoShort(pid) + ": loro ringraziano, i tuoi alleati un po' meno.");
+    }
+    r.tcoRomeCd = state.turn + (act === "fondi" ? 12 : TCO_ROME_CD);
+    try { addRegionalNews(id, txt); } catch (e) {}
+    state.log.unshift({ week: state.turn, title: "Da Roma: " + id, choiceLabel: act, result: txt, headlines: [], type: "locale", cat: "Politica Regionale" });
+    showSaveStatus(txt.length > 90 ? txt.slice(0, 88) + "…" : txt);
+  }
+  var tcoOrigRegPanel = renderRegionsPanel;
+  renderRegionsPanel = function () { var h = tcoOrigRegPanel.apply(this, arguments); try { return tcoRomeHtml() + h; } catch (e) { if (window.console) console.error(e); return h; } };
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-tco-act]"); if (!b || !state || !state.player) return;
+    tcoRomeAct(b.getAttribute("data-tco-act"), b.getAttribute("data-tco-reg")); save(); render();
+  });
 
 
   render();
