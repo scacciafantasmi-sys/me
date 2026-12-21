@@ -51339,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "21 dicembre 2026", m: "partito", t: "Sei animazioni nuove", x: "Nella notte elettorale la mappa d'Italia si colora regione per regione mentre arrivano le proiezioni, fino al risultato definitivo. I voti in Aula passano dal tabellone elettronico: le luci verdi, rosse e gialle si accendono una a una, con il conto dei franchi tiratori. Al giuramento al Quirinale c'è la stretta di mano e i ministri arrivano in fila. Quando una missione spaziale riesce parte il razzo, con il conto alla rovescia. Dopo ogni scelta che muove i tuoi sondaggi, la linea si allunga e compare la causa (per esempio «Scandalo −1,2»). E aprendo la pagina Stampa la prima pagina della settimana arriva girando, come nei film in bianco e nero." },
     { d: "21 dicembre 2026", m: "partito", t: "Cambiare partito ha un prezzo", x: "Quando lasci il tuo partito per un altro, il vecchio partito non perdona: su Political ti accusa di tradimento e continua ad attaccarti per mesi, e in TV può diventare il tuo avversario con la prima domanda sul cambio di casacca. Gli elettori del nuovo partito diffidano: per circa 40 settimane (meno con una confluenza, di più se passi all'altro campo) perdi una parte di ogni crescita nei sondaggi. Nella pagina Partito un riquadro mostra quanto manca." },
     { d: "21 dicembre 2026", m: "partito", t: "Successione del leader: il delfino o il congresso", x: "Dai 65 anni del leader, nella pagina Partito compare la sezione Successione. Puoi scegliere un delfino tra i dirigenti: cresce accanto a te settimana dopo settimana e, quando è pronto, gli passi il testimone e continui a giocare con il nuovo leader. Oppure lasci decidere il partito con un congresso, con le percentuali dei delegati. Se il leader muore, il delfino è il primo candidato e parte con più fiducia." },
     { d: "21 dicembre 2026", m: "partito", t: "Le sfiducie ora si capiscono", x: "Quando una sfiducia passa, il gioco spiega cosa succede: il governo si dimette, resta per gli affari correnti e si aprono le consultazioni al Quirinale. Se guidi il governo, puoi chiedere il reincarico (nasce il tuo governo bis, con un nuovo voto di fiducia e i numeri in Aula), farti da parte o chiedere il voto. Nella Storia del partito c'è il registro di tutte le crisi e le sfiducie." },
@@ -70407,6 +70408,259 @@
     } catch (e) { if (window.console) console.error(e); }
     return r;
   };
+
+  // ---------- Animazioni, terza ondata: spoglio sulla mappa, tabellone dell'Aula, giuramento, razzo, sondaggi vivi, prima pagina d'epoca ----------
+  // Richiesto dall'autore. Tutte rispettano le animazioni spente e la riduzione del movimento: in quel
+  // caso si vedono subito i valori finali (o non compare nulla, se l'animazione era solo decorativa).
+  function axMotion() { try { return FX_ON && !FX_REDUCED; } catch (e) { return false; } }
+  function axCut(t, n) { t = String(t || ""); if (t.length <= n) return t; var c = t.slice(0, n), k = c.lastIndexOf(" "); return (k > n * 0.6 ? c.slice(0, k) : c) + "…"; }
+  function axSeed(s) { var h = 2166136261; s = String(s); for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
+
+  // --- 1. Lo spoglio sulla mappa d'Italia: le regioni si colorano una dopo l'altra ---
+  function axRegionOrder(turn) {
+    return Object.keys(IT_MAP.r).map(function (id) { return { id: id, k: axSeed("ax|" + turn + "|" + id) }; }).sort(function (a, b) { return a.k - b.k; }).map(function (x) { return x.id; });
+  }
+  function axMapHtml(stage) {
+    if (typeof IT_MAP === "undefined" || !state.player || state.era) return "";
+    var turn = (state.electionNight && state.electionNight.turn) || state.turn, order = axRegionOrder(turn);
+    var share = stage === 0 ? 0 : stage === 1 ? 0.38 : 1, done = Math.round(order.length * share), prevDone = stage === 1 ? 0 : stage >= 2 ? Math.round(order.length * 0.38) : 0;
+    var legend = {}, won = {};
+    var paths = order.map(function (id, i) {
+      var bl = []; try { bl = imByBloc(imEstimate(id)); } catch (e) {}
+      var lead = bl[0] || { color: "#888", label: "—", v: 0 }, gap = bl[1] ? lead.v - bl[1].v : 20;
+      var on = i < done, hint = stage === 0 && i < order.length;
+      if (on) { legend[lead.label] = lead.color; won[lead.label] = (won[lead.label] || 0) + 1; }
+      var delay = on && i >= prevDone ? (0.25 + (i - prevDone) * (stage >= 2 ? 0.11 : 0.16)).toFixed(2) : "0";
+      var op = clamp(0.5 + gap / 26, 0.5, 0.95).toFixed(2);
+      return '<path d="' + IT_MAP.r[id].d + '" class="ax-reg' + (on ? " on" : "") + (on && i < prevDone ? " was" : "") + (hint ? " exit" : "") + '" style="--c:' + lead.color + ";--o:" + op + ";animation-delay:" + delay + 's"><title>' + fxEsc(id) + (on ? ": " + fxEsc(lead.label) + " " + fmt1(lead.v) + "%" : "") + "</title></path>";
+    }).join("");
+    var leg = Object.keys(won).sort(function (a, b) { return won[b] - won[a]; }).map(function (l) { return '<span><i style="background:' + legend[l] + '"></i>' + fxEsc(l) + " · " + won[l] + (won[l] === 1 ? " regione" : " regioni") + "</span>"; }).join("");
+    return '<div class="ax-map"><p class="eyebrow" style="margin:.2rem 0 .3rem">' + (stage === 0 ? "Le regioni aspettano i primi dati" : stage === 1 ? "Regioni scrutinate: " + done + " su " + order.length : "Chi è primo, regione per regione") + "</p>" +
+      '<svg viewBox="0 0 ' + IT_MAP.w + " " + (IT_MAP.h - 30) + '" class="ax-svg" role="img" aria-label="Mappa dello spoglio per regione">' + paths + "</svg>" +
+      (leg ? '<div class="ax-leg">' + leg + "</div>" : "") + "</div>";
+  }
+  var axOrigNight = immElectionNightHtml;
+  immElectionNightHtml = function () {
+    var h = axOrigNight.apply(this, arguments);
+    try { var st = state.electionNight ? state.electionNight.stage : 0, m = axMapHtml(st); if (m) h = h.replace('<div class="en-board">', m + '<div class="en-board">'); } catch (e) { if (window.console) console.error(e); }
+    return h;
+  };
+  var axOrigResult = renderElectionResult;
+  renderElectionResult = function () {
+    var h = axOrigResult.apply(this, arguments);
+    try {
+      if (state.electionNight && state.electionNight.turn === state.turn && h.indexOf("en-final") !== -1) {
+        var m = axMapHtml(2); if (m) h = h.replace('<p class="eyebrow" style="margin-top:.6rem">La nuova Camera</p>', m + '<p class="eyebrow" style="margin-top:.6rem">La nuova Camera</p>');
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return h;
+  };
+
+  // --- 2. Il voto in Aula sul tabellone elettronico, con i franchi tiratori ---
+  function axGovSeats() { try { var s = noConfSeats("camera"), g = noConfGovIds(), t = 0; g.forEach(function (id) { t += s[id] || 0; }); return t; } catch (e) { return 0; } }
+  function axVoteNumbers(e) {
+    var tot = 400, gov = axGovSeats();
+    if (e.type === "fiducia") {
+      var c = (state.govCrises || [])[0];
+      if (c && c.turn === state.turn && c.fiducia) return { yes: c.fiducia.yes, no: c.fiducia.no, abst: c.fiducia.abst, ft: Math.max(0, gov - c.fiducia.yes), gov: gov, passed: true };
+      var fv = typeof sfzFiduciaVotes === "function" ? sfzFiduciaVotes() : { yes: 220, no: 160, abst: 20 };
+      return { yes: fv.yes, no: fv.no, abst: fv.abst, ft: Math.max(0, gov - fv.yes), gov: gov, passed: true };
+    }
+    var r = axSeed("v|" + state.turn + "|" + (e.title || "")), abst = 6 + Math.round(r * 18);
+    var yes = e.passed ? Math.round(tot * (0.52 + r * 0.12)) : Math.round(tot * (0.3 + r * 0.15));
+    var no = Math.max(0, tot - yes - abst);
+    var byGov = /tuo partito|governo/i.test(e.proposer || "") || (state.player && state.player.parliamentRole === "governo" && /tuo/i.test(e.proposer || ""));
+    var ft = byGov && gov > 0 ? Math.max(0, Math.min(60, gov - yes)) : 0;
+    return { yes: yes, no: no, abst: abst, ft: ft, gov: gov, passed: e.passed };
+  }
+  function axBoardHtml(n) {
+    var cells = [], tot = n.yes + n.no + n.abst, k = 0;
+    var mk = function (cls, cnt) { for (var i = 0; i < cnt; i++) cells.push(cls); };
+    mk("y", n.yes); mk("n", n.no); mk("a", n.abst);
+    while (cells.length < 400) cells.push("x");
+    // ordine di accensione: a caso, come i deputati che premono il pulsante
+    var order = cells.map(function (c, i) { return { c: c, k: axSeed("b|" + state.turn + "|" + i) }; });
+    var html = '<div class="ax-board">' + order.map(function (o) {
+      return '<i class="ax-l ' + o.c + '" style="animation-delay:' + (0.35 + o.k * 2.2).toFixed(2) + 's"></i>';
+    }).join("") + "</div>";
+    return html;
+  }
+  // --- 3. Il giuramento al Quirinale: la stretta di mano e i ministri in fila ---
+  function axMinisters() {
+    var c = state.cabinet, out = [];
+    if (c && c.assignments) Object.keys(c.assignments).forEach(function (m) { var a = c.assignments[m]; if (a && a.name) out.push({ name: (partyById(a.holderId) && partyById(a.holderId).name === a.name) || a.name === state.player.name ? m.split(" ")[0] : a.name, min: m, color: (a.holderId === "player" ? state.player.color : (partyById(a.holderId) || {}).color) || "#94a3b8" }); });
+    return out.slice(0, 8);
+  }
+  function axPremierName() {
+    var p = state.player;
+    if (state.cabinet && state.cabinet.premierId === "player") return playerLeaderName();
+    return (state.govEntity && state.govEntity.premierName) || "Il Presidente del Consiglio";
+  }
+  var axOrigScene = fxSceneHtml;
+  fxSceneHtml = function (e) {
+    try {
+      if (e.type === "voto" || e.type === "fiducia") {
+        var n = axVoteNumbers(e), fid = e.type === "fiducia";
+        return '<p class="fx-eyebrow">' + (fid ? "Aula di Montecitorio · voto di fiducia" : "Aula di Montecitorio · " + fxEsc(e.kind || "voto")) + "</p>" +
+          "<h2>" + fxEsc(fid ? "Il governo chiede la fiducia" : e.title) + "</h2>" +
+          '<div class="ax-panel"><div class="ax-panel-top"><span>VOTAZIONE ELETTRONICA</span><span class="ax-rec">● in corso</span></div>' + axBoardHtml(n) + "</div>" +
+          '<div class="fx-tally ax-tally"><span class="fx-yes">Sì <b data-fx-count="' + n.yes + '">0</b></span><span class="fx-no">No <b data-fx-count="' + n.no + '">0</b></span><span class="ax-ab">Astenuti <b data-fx-count="' + n.abst + '">0</b></span></div>' +
+          (n.ft > 0 ? '<p class="ax-ft">🎯 Franchi tiratori: <b data-fx-count="' + n.ft + '">0</b> voti mancano alla maggioranza (' + n.gov + " seggi)</p>" : (n.gov && fid ? '<p class="ax-ft ok">Maggioranza compatta: nessun franco tiratore</p>' : "")) +
+          '<div class="fx-stamp ax-stamp ' + (n.passed ? "fx-good" : "fx-bad") + '">' + (fid ? "Fiducia" : n.passed ? "Approvata" : "Respinta") + "</div>";
+      }
+      if (e.type === "giuramento") {
+        var mins = axMinisters(), prem = axPremierName();
+        var pres = (state.president && state.president.name) || "Il Presidente della Repubblica";
+        return '<div class="fx-rays"></div><p class="fx-eyebrow">Quirinale · Salone delle Feste</p>' +
+          '<div class="ax-oath"><div class="ax-hs"><span class="ax-fig l">🧑‍⚖️<small>' + fxEsc(String(pres).split(" ").slice(-1)[0]) + '</small></span><span class="ax-hand">🤝</span><span class="ax-fig r">🧑‍💼<small>' + fxEsc(String(prem).split(" ").slice(-1)[0]) + "</small></span></div>" +
+          '<div class="ax-line">' + mins.map(function (m, i) { return '<span class="ax-min" style="--c:' + m.color + ";animation-delay:" + (1.3 + i * 0.35).toFixed(2) + 's" title="' + fxEsc(m.min) + '"><i></i><small>' + fxEsc(m.name.split(" ").slice(-1)[0]) + "</small></span>"; }).join("") + "</div></div>" +
+          '<h2 class="fx-type">«Giuro di essere fedele alla Repubblica, di osservarne lealmente la Costituzione e le leggi»</h2>' +
+          '<p class="fx-sub">' + fxEsc(prem) + (mins.length ? " e " + mins.length + " ministri" : "") + " giurano davanti al Capo dello Stato.</p>";
+      }
+      if (e.type === "razzo") {
+        return '<div class="ax-sky"><i class="ax-star" style="left:12%;top:18%"></i><i class="ax-star" style="left:78%;top:12%"></i><i class="ax-star" style="left:60%;top:30%"></i><i class="ax-star" style="left:30%;top:8%"></i></div>' +
+          '<p class="fx-eyebrow">Programma Spaziale Nazionale · lancio</p>' +
+          '<div class="ax-launch"><div class="ax-count"><span>3</span><span>2</span><span>1</span></div><div class="ax-rocket">🚀<i class="ax-flame"></i></div><div class="ax-smoke"><i></i><i></i><i></i><i></i></div><div class="ax-pad"></div></div>' +
+          "<h2>" + fxEsc(e.label || "Missione riuscita") + '</h2><p class="fx-sub">Missione riuscita: il Paese festeggia un traguardo che resterà nei libri di storia.</p>';
+      }
+    } catch (err) { if (window.console) console.error(err); }
+    return axOrigScene.apply(this, arguments);
+  };
+  // --- 4. Il razzo: parte quando una missione spaziale riesce ---
+  var axOrigSpace = resolveSpaceMissionIfDue;
+  resolveSpaceMissionIfDue = function () {
+    var r = axOrigSpace.apply(this, arguments);
+    try {
+      var sp = state.spaceProgram, last = sp && sp.history && sp.history[sp.history.length - 1];
+      if (r && last && last.week === state.turn && last.outcome === "successo") setTimeout(function () { fxPush({ type: "razzo", label: last.label }); }, 400);
+    } catch (e) {}
+    return r;
+  };
+
+  // --- 5. Sondaggi vivi: la linea si muove e compare la causa ---
+  var axOrigResolve = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    var p = state.player, before = p ? (p.sondaggi || 0) : 0;
+    var r = axOrigResolve.apply(this, arguments);
+    try {
+      p = state.player;
+      if (p && !state.career) {
+        var d = (p.sondaggi || 0) - before;
+        state.axPoll = { turn: state.turn, d: d, from: before, to: p.sondaggi || 0, cause: String((dossier && dossier.title) || (choice && choice.label) || "La scelta della settimana").replace(/<[^>]+>/g, "") };
+      }
+    } catch (e) {}
+    return r;
+  };
+  function axSpark(hist, to, from) {
+    var pts = hist.slice(-7).concat([from, to]), W = 260, H = 70, pad = 6;
+    var lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts); if (hi - lo < 0.6) { var mid = (hi + lo) / 2; lo = mid - 0.3; hi = mid + 0.3; }
+    var x = function (i) { return pad + i * (W - pad * 2) / (pts.length - 1); }, y = function (v) { return H - pad - (v - lo) / (hi - lo) * (H - pad * 2); };
+    var base = pts.slice(0, -1).map(function (v, i) { return (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); }).join(" ");
+    var n = pts.length - 1, last = "M" + x(n - 1).toFixed(1) + " " + y(pts[n - 1]).toFixed(1) + " L" + x(n).toFixed(1) + " " + y(pts[n]).toFixed(1);
+    return { svg: '<svg viewBox="0 0 ' + W + " " + H + '" class="ax-spark"><path d="' + base + '" class="ax-base"/><path d="' + last + '" class="ax-new" pathLength="1"/><circle cx="' + x(n).toFixed(1) + '" cy="' + y(pts[n]).toFixed(1) + '" r="4" class="ax-dot"/></svg>', x: x(n), y: y(pts[n]), W: W, H: H };
+  }
+  var axOrigResultCard = renderResultCard;
+  renderResultCard = function (result) {
+    var h = axOrigResultCard.apply(this, arguments);
+    try {
+      var a = state.axPoll, p = state.player;
+      if (a && a.turn === state.turn && Math.abs(a.d) >= 0.1 && p) {
+        var hist = (p.sondaggiHistory || []).slice(), up = a.d > 0;
+        var sp = axSpark(hist.length ? hist : [a.from], a.to, a.from);
+        var cause = axCut(a.cause, 34);
+        var card = '<div class="ax-poll ' + (up ? "up" : "down") + '"><div class="ax-poll-h"><span>📈 Sondaggi · ' + fxEsc(p.short || p.name) + '</span><b>' + fmt1(a.to) + "%</b></div>" + sp.svg +
+          '<div class="ax-cause"><span class="ax-tag">' + fxEsc(cause) + " " + (up ? "+" : "−") + fmt1(Math.abs(a.d)).replace(".", ",") + "</span></div></div>";
+        h = h.replace('<p class="outcome">', card + '<p class="outcome">');
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return h;
+  };
+
+  // --- 6. La prima pagina che arriva girando, come nei film degli anni '50 ---
+  function axPaperShow() {
+    if (!axMotion() || !state.player || state.career || document.querySelector(".ax-paper-ov")) return;
+    var o = null, ed = null;
+    try { var os = (typeof OUTLETS !== "undefined" ? OUTLETS : []); o = os[state.turn % Math.max(1, os.length)]; if (o) ed = edEdition(o, state.turn); } catch (e) { ed = null; }
+    if (!o || !ed || !ed.lead) return;
+    var lead = ed.lead, second = (ed.pages[0].arts || [])[1];
+    var date = ""; try { date = edDateLine(state.turn); } catch (e) {}
+    var el = document.createElement("div");
+    el.className = "ax-paper-ov";
+    el.innerHTML = '<div class="ax-paper"><div class="ax-mast">' + fxEsc(o.name) + '</div><div class="ax-meta"><span>Prima pagina</span><span>' + fxEsc(date) + "</span></div>" +
+      '<h3 class="ax-hl">' + fxEsc(lead.title) + "</h3>" + (lead.sub ? '<p class="ax-sub">' + fxEsc(lead.sub) + "</p>" : "") +
+      '<div class="ax-cols"><p>' + fxEsc(axCut(lead.body, 240)) + "</p><p>" + (second ? "<b>" + fxEsc(second.title) + "</b> " + fxEsc(axCut(second.body, 130)) : "") + "</p></div>" +
+      '<p class="ax-skip">tocca per leggere</p></div>';
+    document.body.appendChild(el);
+    var gone = false, close = function () { if (gone) return; gone = true; el.classList.add("out"); setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 400); };
+    el.addEventListener("click", close);
+    setTimeout(close, 5200);
+  }
+  var axLastPaper = null;
+  var axOrigRender = render;
+  render = function () {
+    var r = axOrigRender.apply(this, arguments);
+    try {
+      if (state.uiPage === "dichiarazioni" && state.player && !state.career && (state.phase === "building" || state.phase === "result")) {
+        var key = state.turn;
+        if (axLastPaper !== key && (state.player.axPaperTurn || 0) !== key) {
+          axLastPaper = key; state.player.axPaperTurn = key;
+          setTimeout(function () { try { anWhenClear(function (ok) { if (ok) axPaperShow(); }, 6000); } catch (e) { axPaperShow(); } }, 120);
+        }
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+
+  (function () {
+    var css = document.createElement("style");
+    css.textContent =
+      // mappa dello spoglio
+      ".ax-map{margin:.4rem 0 .6rem}.ax-svg{display:block;width:100%;max-width:300px;margin:0 auto;height:auto}" +
+      ".ax-reg{fill:color-mix(in srgb,var(--text-dim) 18%,transparent);stroke:color-mix(in srgb,var(--panel) 40%,#000);stroke-width:.6}" +
+      ".ax-reg.exit{animation:axPulse 1.6s ease-in-out infinite}@keyframes axPulse{50%{fill:color-mix(in srgb,var(--text-dim) 32%,transparent)}}" +
+      ".ax-reg.on{fill:var(--c);fill-opacity:var(--o)}html.fx .ax-reg.on:not(.was){animation:axFill .55s cubic-bezier(.2,.9,.3,1) both}" +
+      "@keyframes axFill{0%{fill:#fff;fill-opacity:.9;transform:scale(1)}40%{fill:var(--c);fill-opacity:1}100%{fill:var(--c);fill-opacity:var(--o)}}" +
+      ".ax-leg{display:flex;flex-wrap:wrap;justify-content:center;gap:.25rem .8rem;font-size:.74rem;color:var(--text-dim);margin-top:.3rem}.ax-leg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}" +
+      // tabellone
+      ".ax-panel{background:#0b1220;border:1px solid #233046;border-radius:10px;padding:.45rem .5rem .55rem;margin:.5rem 0}.ax-panel-top{display:flex;justify-content:space-between;font:700 .62rem/1 var(--font-mono,monospace);letter-spacing:.12em;color:#7d8aa5;margin-bottom:.4rem}.ax-rec{color:#ff5a5f}" +
+      ".ax-board{display:grid;grid-template-columns:repeat(25,1fr);gap:2px}.ax-l{display:block;aspect-ratio:1;border-radius:50%;background:#1a2436}" +
+      ".ax-l.y{background:#36d399;box-shadow:0 0 4px #36d39988}.ax-l.n{background:#ff5a6a;box-shadow:0 0 4px #ff5a6a88}.ax-l.a{background:#f5c04e}" +
+      "html.fx .ax-l.y,html.fx .ax-l.n,html.fx .ax-l.a{animation:axLight .25s ease-out both}@keyframes axLight{from{background:#1a2436;box-shadow:none;transform:scale(.5)}}" +
+      ".ax-tally{display:flex;gap:1rem;justify-content:center}.ax-ab{color:#f5c04e}.ax-ft{font-size:.8rem;color:#f5c04e;margin:.3rem 0 0}.ax-ft.ok{color:var(--good)}" +
+      "html.fx .ax-ft{animation:axIn .4s 2.6s both}html.fx .ax-stamp{animation-delay:2.9s!important}@keyframes axIn{from{opacity:0;transform:translateY(6px)}}" +
+      // giuramento
+      ".ax-oath{margin:.4rem 0}.ax-hs{display:flex;align-items:flex-end;justify-content:center;gap:.4rem;font-size:2.4rem}.ax-fig{display:flex;flex-direction:column;align-items:center}.ax-fig small{font-size:.62rem;color:var(--text-dim)}" +
+      ".ax-hand{font-size:1.8rem;margin-bottom:.7rem}html.fx .ax-fig.l{animation:axFromL .7s .1s both}html.fx .ax-fig.r{animation:axFromR .7s .1s both}html.fx .ax-hand{animation:axShake .9s .75s both}" +
+      "@keyframes axFromL{from{transform:translateX(-40px);opacity:0}}@keyframes axFromR{from{transform:translateX(40px);opacity:0}}@keyframes axShake{0%{opacity:0;transform:scale(.4)}30%{opacity:1;transform:scale(1.15)}45%,75%{transform:translateY(-3px)}60%,90%{transform:translateY(3px)}100%{transform:none}}" +
+      ".ax-line{display:flex;justify-content:center;gap:.35rem;margin-top:.5rem;flex-wrap:wrap}.ax-min{display:flex;flex-direction:column;align-items:center;width:2.4rem}.ax-min i{width:16px;height:22px;border-radius:8px 8px 3px 3px;background:var(--c);box-shadow:inset 0 5px 0 rgba(255,255,255,.35)}.ax-min small{font-size:.55rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;max-width:2.4rem;text-overflow:ellipsis}" +
+      "html.fx .ax-min{animation:axStep .5s cubic-bezier(.2,1.3,.4,1) both}@keyframes axStep{from{opacity:0;transform:translateX(-18px)}}" +
+      // razzo
+      ".ax-sky{position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 50% 120%,rgba(255,140,60,.25),transparent 60%)}.ax-star{position:absolute;width:3px;height:3px;border-radius:50%;background:#fff;opacity:.7}html.fx .ax-star{animation:axTw 1.4s ease-in-out infinite alternate}@keyframes axTw{to{opacity:.15}}" +
+      ".ax-launch{position:relative;height:170px;margin:.2rem auto .3rem;width:180px;overflow:hidden}.ax-pad{position:absolute;bottom:0;left:30px;right:30px;height:8px;border-radius:4px;background:#475569}" +
+      ".ax-rocket{position:absolute;left:50%;bottom:8px;font-size:3rem;transform:translateX(-50%) rotate(-45deg)}.ax-flame{position:absolute;left:2px;bottom:-4px;width:16px;height:16px;border-radius:50%;background:radial-gradient(#fff3b0,#ff8a3d 60%,transparent 70%);opacity:0}" +
+      "html.fx .ax-rocket{animation:axLift 2.6s 1.5s cubic-bezier(.5,0,.8,.4) both}html.fx .ax-flame{animation:axFlame .12s 1.4s infinite alternate}@keyframes axLift{0%{bottom:8px}8%{bottom:4px}100%{bottom:240px}}@keyframes axFlame{from{opacity:.7;transform:scale(.8)}to{opacity:1;transform:scale(1.3)}}" +
+      ".ax-smoke{position:absolute;bottom:4px;left:0;right:0;height:40px}.ax-smoke i{position:absolute;bottom:0;width:36px;height:36px;border-radius:50%;background:rgba(203,213,225,.6);opacity:0}.ax-smoke i:nth-child(1){left:30px}.ax-smoke i:nth-child(2){left:60px}.ax-smoke i:nth-child(3){left:90px}.ax-smoke i:nth-child(4){left:115px}" +
+      "html.fx .ax-smoke i{animation:axSmoke 1.8s 1.5s ease-out both}@keyframes axSmoke{0%{opacity:0;transform:scale(.3)}30%{opacity:.8}100%{opacity:0;transform:scale(2.2) translateY(-10px)}}" +
+      ".ax-count{position:absolute;top:10px;left:0;right:0;text-align:center;font:800 1.6rem/1 var(--font-mono,monospace);color:#f5c04e;height:1.6rem}.ax-count span{position:absolute;left:0;right:0;opacity:0}" +
+      "html.fx .ax-count span{animation:axCnt .5s both}html.fx .ax-count span:nth-child(1){animation-delay:0s}html.fx .ax-count span:nth-child(2){animation-delay:.5s}html.fx .ax-count span:nth-child(3){animation-delay:1s}@keyframes axCnt{0%{opacity:0;transform:scale(1.8)}30%{opacity:1;transform:none}100%{opacity:0}}" +
+      // sondaggi vivi
+      ".ax-poll{border:1px solid var(--border);border-radius:12px;padding:.5rem .6rem .45rem;margin:.2rem 0 .7rem;background:var(--panel-2)}.ax-poll-h{display:flex;justify-content:space-between;font-size:.78rem;color:var(--text-dim)}.ax-poll-h b{color:var(--text);font-size:1rem}" +
+      ".ax-spark{display:block;width:100%;height:70px}.ax-base{fill:none;stroke:color-mix(in srgb,var(--text-dim) 70%,transparent);stroke-width:2;stroke-linejoin:round}.ax-new{fill:none;stroke-width:3;stroke-linecap:round}.ax-poll.up .ax-new,.ax-poll.up .ax-dot{stroke:var(--good);fill:var(--good)}.ax-poll.down .ax-new,.ax-poll.down .ax-dot{stroke:#ff5a6a;fill:#ff5a6a}.ax-new{fill:none!important}" +
+      "html.fx .ax-new{stroke-dasharray:1;stroke-dashoffset:1;animation:axDraw .9s .3s ease-out forwards}@keyframes axDraw{to{stroke-dashoffset:0}}html.fx .ax-dot{animation:axDot .4s 1.1s both}@keyframes axDot{from{r:0}}" +
+      ".ax-cause{text-align:right}.ax-tag{display:inline-block;font-size:.76rem;font-weight:700;padding:.15rem .5rem;border-radius:99px}.ax-poll.up .ax-tag{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good)}.ax-poll.down .ax-tag{background:rgba(255,90,106,.15);color:#ff5a6a}" +
+      "html.fx .ax-tag{animation:axIn .4s 1.2s both}" +
+      // prima pagina anni '50
+      ".ax-paper-ov{position:fixed;inset:0;z-index:9100;display:grid;place-items:center;background:rgba(5,6,11,.55);cursor:pointer}.ax-paper-ov.out{animation:axOut .35s both}@keyframes axOut{to{opacity:0}}" +
+      ".ax-paper{width:min(360px,90vw);padding:.9rem 1rem .7rem;background:#efe6cf;color:#1d1a14;font-family:Georgia,'Times New Roman',serif;box-shadow:0 30px 60px rgba(0,0,0,.6);filter:sepia(.35) contrast(1.05);animation:axSpin 1.1s cubic-bezier(.2,.8,.3,1) both}" +
+      "@keyframes axSpin{0%{transform:scale(.05) rotate(-1080deg);opacity:0}70%{transform:scale(1.06) rotate(6deg);opacity:1}100%{transform:none}}" +
+      ".ax-mast{text-align:center;font:900 1.7rem/1.05 'Times New Roman',Georgia,serif;letter-spacing:.02em;border-bottom:3px double #1d1a14;padding-bottom:.25rem;text-transform:uppercase}" +
+      ".ax-meta{display:flex;justify-content:space-between;font-size:.6rem;text-transform:uppercase;letter-spacing:.12em;border-bottom:1px solid #1d1a14;padding:.2rem 0;margin-bottom:.45rem}" +
+      ".ax-hl{margin:.1rem 0 .3rem;font:900 1.35rem/1.12 'Times New Roman',Georgia,serif;text-transform:uppercase;text-align:center}.ax-sub{margin:0 0 .4rem;font-style:italic;font-size:.82rem;text-align:center}" +
+      ".ax-cols{display:grid;grid-template-columns:1fr 1fr;gap:.7rem;font-size:.66rem;line-height:1.35;text-align:justify;border-top:1px solid #1d1a14;padding-top:.35rem}.ax-cols p{margin:0}.ax-skip{margin:.5rem 0 0;text-align:center;font-size:.6rem;color:#6b5f48;letter-spacing:.1em;text-transform:uppercase}" +
+      "@media (prefers-reduced-motion:reduce){.ax-paper-ov{display:none}.ax-reg.on,.ax-l,.ax-new,.ax-dot,.ax-tag,.ax-min,.ax-rocket{animation:none!important;stroke-dashoffset:0!important}}";
+    document.head.appendChild(css);
+  })();
+
 
   render();
 })();
