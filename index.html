@@ -51339,6 +51339,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "23 dicembre 2026", m: "partito", t: "Sfiducia a sindaci e presidenti di regione", x: "Nella pagina Territorio c'è la nuova sezione «Sfiducia a sindaci e presidenti di regione». Ogni consiglio comunale e regionale ha i suoi seggi: il 60% alla coalizione di chi governa, il resto alle altre, in base ai voti locali. Dall'opposizione puoi presentare una mozione di sfiducia; da alleato di chi governa puoi ritirare i tuoi consiglieri e far cadere la giunta (gli alleati non la prenderanno bene); dove governa il tuo partito puoi sostituire chi guida con un voto interno al gruppo. Conta la forza della tua corrente: decide quanti dei tuoi consiglieri ti seguono e quanto pesi nelle trattative. Se la mozione passa arriva il commissario e si vota entro 10 settimane, con il tavolo della coalizione per scegliere il nuovo nome." },
     { d: "22 dicembre 2026", m: "partito", t: "Il nuovo Stato è davvero un altro paese", x: "Dopo l'indipendenza la Scheda Paese, il bilancio e i testi del gioco non parlano più dell'Italia: PIL, debito, popolazione e spread sono quelli del nuovo Stato, che parte fuori dall'Unione Europea e dalla NATO e con poche relazioni nel mondo. Palazzo Chigi, Quirinale e Roma diventano il governo, la presidenza e la capitale del nuovo Stato. La scheda «Nuovo Stato» ora conta: le scelte fondative (moneta, debito, difesa, Europa) cambiano Scheda Paese, spread e debito; i riconoscimenti fanno crescere relazioni e commercio; i rapporti con l'Italia pesano sull'economia. Ci sono tre azioni di governo (missione diplomatica, trattativa con Roma, accordi commerciali) e ogni 5-8 settimane arriva un dossier del nuovo Stato tra quelli della settimana. Le partite già nel nuovo Stato vengono aggiornate da sole." },
     { d: "21 dicembre 2026", m: "partito", t: "Il tavolo della coalizione per regionali e comunali", x: "Prima di ogni elezione regionale, e delle comunali nelle grandi città o dove hai una sezione, i leader della tua coalizione si siedono al tavolo per scegliere un nome comune: puoi proporre il tuo, sostenere quello di un alleato, trovare una candidatura civica o andare al voto senza la coalizione, dividendo i voti. Gli alleati tengono il conto: se il tuo partito guida già molte più regioni e città di quanto pesa, ti diranno «stavolta tocca a noi». Anche tra i partiti guidati dal computer le presidenze ora ruotano, invece di andare sempre al più grande. E nella pagina Territorio c'è la nuova sezione «Da Roma»: detta la linea alle tue regioni, cambia chi le guida, convoca un vertice con gli alleati e, da premier, manda fondi da Palazzo Chigi." },
     { d: "21 dicembre 2026", m: "partito", t: "Sei animazioni nuove", x: "Nella notte elettorale la mappa d'Italia si colora regione per regione mentre arrivano le proiezioni, fino al risultato definitivo. I voti in Aula passano dal tabellone elettronico: le luci verdi, rosse e gialle si accendono una a una, con il conto dei franchi tiratori. Al giuramento al Quirinale c'è la stretta di mano e i ministri arrivano in fila. Quando una missione spaziale riesce parte il razzo, con il conto alla rovescia. Dopo ogni scelta che muove i tuoi sondaggi, la linea si allunga e compare la causa (per esempio «Scandalo −1,2»). E aprendo la pagina Stampa la prima pagina della settimana arriva girando, come nei film in bianco e nero." },
@@ -71220,6 +71221,195 @@
     try { if (nsxOn()) { nsxLocalize(document.getElementById("app")); nsxLocalize(document.querySelector("header")); } } catch (e) { if (window.console) console.error(e); }
     return r;
   };
+
+
+  // ---------- Mozioni di sfiducia nei comuni e nelle regioni ----------
+  // Richiesto da un giocatore: non c'era modo di sfiduciare un sindaco con la sua giunta, o un presidente
+  // di regione. Ora ogni consiglio comunale e regionale ha i suoi seggi (stimati dal voto locale, con il
+  // premio di maggioranza a chi governa) e il tuo partito può:
+  // - dall'opposizione, presentare una mozione di sfiducia: passa se, con le altre opposizioni e qualche
+  //   consigliere della maggioranza scontento, si arriva alla metà più uno;
+  // - da alleato di chi governa, ritirare i suoi consiglieri e far cadere la giunta (gli alleati non la
+  //   prenderanno bene);
+  // - dove governa il tuo partito, sostituire il sindaco o il presidente con un voto interno al gruppo.
+  // In tutti i casi conta quanto è forte la tua corrente: decide quanti dei tuoi consiglieri ti seguono
+  // davvero e quanto pesi nelle trattative. Se la mozione passa arriva il commissario e si torna al voto.
+  var SFL_CD_TARGET = 26, SFL_CD_GLOBAL = 4;
+  function sflOn() { var p = state.player; return !!(p && !state.career && !state.era && !state.regime && (!state.mode || state.mode === "party")); }
+  function sflCorrente() {
+    var p = state.player, list = [];
+    try { list = correntiActive(p) || []; } catch (e) { list = p.currents || []; }
+    if (!list.length) return { label: "la segreteria", share: 70, own: false };
+    var own = null; try { own = cdOwnId(); } catch (e) {}
+    var c = own ? list.filter(function (x) { return x.id === own; })[0] : null;
+    if (!c) c = list.filter(function (x) { return x.id === GENERICA_CORRENTE_ID; })[0] || list.slice().sort(function (a, b) { return b.share - a.share; })[0];
+    return { label: c.label, share: clamp(c.share || 0, 0, 100), own: !!own && c.id === own };
+  }
+  // Il consiglio: 60% dei seggi alla coalizione di chi governa, 40% alle altre, in proporzione ai voti locali.
+  function sflCouncil(t) {
+    var rows = imEstimate(t.region, t.kind === "comune" ? t.name : null), N = t.kind === "regione" ? 50 : (TCO_BIG_CITIES.indexOf(t.name) !== -1 ? 48 : 40);
+    var govKey = imBlocOf(t.gov).key, maj = [], opp = [];
+    rows.forEach(function (r) { (imBlocOf(r.id).key === govKey ? maj : opp).push(r); });
+    if (!maj.some(function (r) { return r.id === t.gov; })) maj.push({ id: t.gov, v: 1 });
+    var split = function (list, n) {
+      var tot = list.reduce(function (s, r) { return s + r.v; }, 0) || 1, out = {}, used = 0;
+      list.forEach(function (r) { out[r.id] = Math.floor(r.v / tot * n); used += out[r.id]; });
+      list.slice().sort(function (a, b) { return b.v - a.v; }).forEach(function (r) { if (used < n) { out[r.id]++; used++; } });
+      return out;
+    };
+    var majN = Math.round(N * 0.6), seats = {}, sm = split(maj, majN), so = split(opp.filter(function (r) { return r.v >= 2; }), N - majN);
+    Object.keys(sm).forEach(function (k) { if (sm[k]) seats[k] = sm[k]; }); Object.keys(so).forEach(function (k) { if (so[k]) seats[k] = so[k]; });
+    return { N: N, seats: seats, maj: Object.keys(sm).filter(function (k) { return sm[k]; }), opp: Object.keys(so).filter(function (k) { return so[k]; }), majN: majN };
+  }
+  function sflTargets() {
+    var p = state.player, out = [], mySec = {};
+    try { openNuclei().forEach(function (l) { mySec[l.name] = 1; }); } catch (e) {}
+    if (state.regions) Object.keys(state.regions).forEach(function (id) {
+      var r = state.regions[id]; if (r.playerIsGovernor) return;
+      var g = imRegionGov(id); if (!g) return;
+      out.push({ kind: "regione", key: "r:" + id, name: id, region: id, gov: g.partyId, leader: g.pres, holder: r, next: r.nextElectionTurn });
+    });
+    if (state.imCities) Object.keys(state.imCities).forEach(function (n) {
+      var c = state.imCities[n]; if (TCO_BIG_CITIES.indexOf(n) === -1 && !mySec[n]) return;
+      out.push({ kind: "comune", key: "c:" + n, name: n, region: c.region, gov: c.partyId, leader: c.mayor, holder: c, next: c.nextTurn });
+    });
+    return out;
+  }
+  function sflApproval(t) {
+    if (t.kind === "regione") return t.holder.approvalLocal !== undefined ? t.holder.approvalLocal : 50;
+    var r = state.regions && state.regions[t.region], c = r && r.cities ? r.cities.filter(function (x) { return x.name === t.name; })[0] : null;
+    return c && c.satisfaction !== undefined ? c.satisfaction : 40 + Math.round(imHash(t.name + "m") * 25);
+  }
+  function sflRole(t) {
+    if (t.gov === "player") return "own";
+    return imBlocOf(t.gov).key === imBlocOf("player").key ? "ally" : "opp";
+  }
+  // Stima dei voti a favore: quella mostrata (valori attesi) e quella del voto vero (con il caso).
+  function sflCount(t, real) {
+    var cc = sflCouncil(t), role = sflRole(t), cor = sflCorrente(), appr = sflApproval(t), p = state.player;
+    var mine = cc.seats.player || 0, loyal = clamp(0.55 + cor.share / 100 * 0.6, 0.5, 1);
+    var myYes = real ? Array.from({ length: mine }).filter(function () { return Math.random() < loyal; }).length : Math.round(mine * loyal);
+    var yes = myYes, detail = [];
+    detail.push({ id: "player", n: myYes, of: mine });
+    cc.opp.forEach(function (id) {
+      if (id === "player") return;
+      if (role === "opp") {
+        var rel = state.partyRelations && state.partyRelations[id] !== undefined ? state.partyRelations[id] : 45;
+        var pj = clamp(0.35 + (rel - 40) / 80 + (55 - appr) / 120 + cor.share / 500, 0.1, 0.97);
+        var n = real ? (Math.random() < pj ? cc.seats[id] : 0) : Math.round(cc.seats[id] * pj);
+        yes += n; detail.push({ id: id, n: n, of: cc.seats[id] });
+      } else {
+        // se la crisi la apri tu dall'interno, le opposizioni votano sì volentieri
+        yes += cc.seats[id]; detail.push({ id: id, n: cc.seats[id], of: cc.seats[id] });
+      }
+    });
+    var majOthers = cc.maj.filter(function (id) { return id !== "player"; }).reduce(function (s, id) { return s + cc.seats[id]; }, 0);
+    var defRate = clamp((60 - appr) / 90 + cor.share / 320 + (p.reputazione - 50) / 700, 0, 0.4);
+    var def = real ? Array.from({ length: majOthers }).filter(function () { return Math.random() < defRate; }).length : Math.round(majOthers * defRate);
+    yes += def;
+    return { cc: cc, yes: yes, need: Math.floor(cc.N / 2) + 1, def: def, mine: mine, myYes: myYes, loyal: loyal, cor: cor, appr: appr, role: role, detail: detail };
+  }
+  function sflBlock(t) {
+    var p = state.player, h = t.holder;
+    if ((p.sflNext || 0) > state.turn) return "Hai appena aperto una crisi locale: riprova tra " + (p.sflNext - state.turn) + " settimane.";
+    if ((h.sflCd || 0) > state.turn) return "Qui c'è già stata una mozione: riprova tra " + (h.sflCd - state.turn) + " settimane.";
+    if (h.sflComm) return "Amministrazione commissariata: si vota tra " + Math.max(0, t.next - state.turn) + " settimane.";
+    if (t.next - state.turn <= 10) return "Si vota tra " + Math.max(0, t.next - state.turn) + " settimane: troppo vicino alle elezioni.";
+    if (sflRole(t) !== "own" && !sflCouncil(t).seats.player) return "Il tuo partito non ha consiglieri qui.";
+    if (sflRole(t) === "own" && t.kind === "regione" && !h.playerGoverns) return "La regione non è guidata da un tuo esponente.";
+    return null;
+  }
+  function sflChance(t) {
+    if (sflRole(t) === "own") return clamp(0.2 + sflCorrente().share / 100 * 0.85, 0.15, 0.95);
+    // stima con il voto vero simulato più volte (una volta a settimana per consiglio)
+    if (!sflChance.c || sflChance.t !== state.turn) { sflChance.c = {}; sflChance.t = state.turn; }
+    if (sflChance.c[t.key] === undefined) { var ok = 0; for (var i = 0; i < 60; i++) { var k = sflCount(t, true); if (k.yes >= k.need) ok++; } sflChance.c[t.key] = clamp(ok / 60, 0.02, 0.98); }
+    return sflChance.c[t.key];
+  }
+  function sflWho(t) { return t.kind === "regione" ? "la presidenza della Regione " + t.name : "la giunta di " + t.name; }
+  function sflResolve(key) {
+    var t = sflTargets().filter(function (x) { return x.key === key; })[0]; if (!t || sflBlock(t)) return;
+    var p = state.player, h = t.holder, role = sflRole(t), cor = sflCorrente(), txt, ok, govName = imParty(t.gov).short, title;
+    p.sflNext = state.turn + SFL_CD_GLOBAL; h.sflCd = state.turn + SFL_CD_TARGET;
+    if (role === "own") {
+      // voto interno al gruppo: decide la forza della tua corrente
+      ok = Math.random() < sflChance(t);
+      title = "Sfiducia interna: " + t.name;
+      if (ok) {
+        var nn = generateStaffName(), old = t.leader;
+        if (t.kind === "regione") { var dl = generateRegionalDelegate(t.region); h.regionalLeaderName = nn; h.regionalLeaderSource = dl.source; h.regionalLeaderTraits = dl.traits; h.regionalLeaderSkill = dl.skill; }
+        else { h.mayor = nn; h.giunta = imMakeGiunta("player", 6, IM_ASSESS_COMUNE); }
+        p.reputazione = clamp(p.reputazione - 1, 0, 100);
+        txt = "Il gruppo del tuo partito toglie la fiducia a " + old + ": la tua corrente (" + cor.label + ", " + Math.round(cor.share) + "% del partito) ha i numeri. Al suo posto arriva " + nn + (t.kind === "comune" ? ", con una giunta nuova." : ".") + " Nessun ritorno alle urne, ma in città qualcuno parla di regolamento di conti.";
+      } else {
+        p.reputazione = clamp(p.reputazione - 3, 0, 100);
+        try { var own = correntiActive(p).filter(function (c) { return c.label === cor.label; })[0]; if (own) own.share = Math.max(1, own.share - 3); } catch (e) {}
+        txt = "Il gruppo non ti segue: la tua corrente (" + cor.label + ", " + Math.round(cor.share) + "%) non ha abbastanza peso e " + t.leader + " resta al suo posto. Una sconfitta interna che si nota.";
+      }
+    } else {
+      var k = sflCount(t, true);
+      ok = k.yes >= k.need;
+      title = (role === "ally" ? "Crisi aperta dal tuo partito: " : "Mozione di sfiducia: ") + t.name;
+      var votes = "Voti a favore " + k.yes + " su " + k.cc.N + " (servono " + k.need + "). I tuoi consiglieri: " + k.myYes + " su " + k.mine + (k.myYes < k.mine ? " (gli altri non seguono la tua corrente)" : "") + (k.def ? ". Dalla maggioranza votano sì in " + k.def : "") + ".";
+      if (ok) {
+        h.sflComm = true; h.sflCommTurn = state.turn;
+        if (t.kind === "regione") h.nextElectionTurn = state.turn + 10; else h.nextTurn = state.turn + 10;
+        p.visibilita = clamp(p.visibilita + 4, 0, 100);
+        if (role === "ally") { tcoTrust(-10); tcoRel(t.gov, -12); p.reputazione = clamp(p.reputazione - 2, 0, 100); }
+        else { p.reputazione = clamp(p.reputazione + 1, 0, 100); tcoRel(t.gov, -5); }
+        txt = (role === "ally" ? "Il tuo partito ritira i suoi consiglieri e la maggioranza crolla: " : "La mozione di sfiducia passa: ") + (t.kind === "regione" ? "cade la presidenza di " + t.leader + " (" + govName + ") e si scioglie il Consiglio Regionale." : "cade " + t.leader + " (" + govName + ") e con la guida del comune cade tutta la giunta.") + " Arriva un commissario: si torna al voto tra 10 settimane. " + votes + (role === "ally" ? " Gli alleati di " + govName + " parlano di tradimento." : "");
+      } else {
+        p.visibilita = clamp(p.visibilita + 2, 0, 100);
+        if (role === "ally") { tcoTrust(-5); tcoRel(t.gov, -8); } else { p.reputazione = clamp(p.reputazione - 1, 0, 100); tcoRel(t.gov, -3); }
+        txt = "La mozione non passa: " + t.leader + " (" + govName + ") resta in carica. " + votes + (role === "ally" ? " E ora nella maggioranza c'è un problema di fiducia con il tuo partito." : "");
+      }
+    }
+    try { addRegionalNews(t.region, txt); } catch (e) {}
+    state.log.unshift({ week: state.turn, title: title, choiceLabel: t.name, result: txt, headlines: [], type: "locale", cat: t.kind === "regione" ? "Governo Regionale" : "Politica Locale" });
+    dqPush({ id: "ai_dynamic", kind: "situazione", localDynamic: false, cat: t.kind === "regione" ? "Governo Regionale" : "Politica Locale", eyebrow: (t.kind === "regione" ? "Consiglio Regionale" : "Consiglio Comunale") + " · " + t.name,
+      title: ok ? (role === "own" ? "Cambio alla guida di " + t.name : "Cade " + sflWho(t)) : (role === "own" ? "Il gruppo non ti segue a " + t.name : "La mozione non passa a " + t.name), brief: txt,
+      choices: [{ label: ok ? "Prepara la campagna" : "Prendi atto del voto", hint: "", effects: {}, result: ok ? "Il partito si mette al lavoro." : "Si riparte da qui." }] });
+    showSaveStatus(ok ? "Mozione approvata a " + t.name : "Mozione respinta a " + t.name, !ok);
+    save(); render();
+  }
+  // il commissariamento finisce con il voto
+  function sflClearComm() {
+    sflTargets().forEach(function (t) { var h = t.holder; if (h.sflComm && ((t.kind === "regione" ? h.lastElectionTurn : h.votedTurn) || 0) > (h.sflCommTurn || 0)) h.sflComm = false; });
+  }
+  function sflPanel() {
+    if (!sflOn() || !state.regions) return "";
+    var p = state.player, cor = sflCorrente(), ts = sflTargets();
+    var rank = function (t) { var r = sflRole(t); return r === "opp" ? 0 : r === "ally" ? 1 : 2; };
+    ts.sort(function (a, b) { return rank(a) - rank(b) || (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "regione" ? -1 : 1); });
+    var h = '<section aria-label="Mozioni di sfiducia locali"><details class="log"><summary>Sfiducia a sindaci e presidenti di regione<span>▾</span></summary>' +
+      '<p class="ci-hint">Ogni consiglio ha i suoi seggi: il 60% va alla coalizione di chi governa, il resto alle altre, in proporzione ai voti locali. Per far cadere un sindaco con la sua giunta, o un presidente di regione, serve la metà più uno. ' +
+      "Conta la tua corrente: <strong>" + fxEsc(cor.label) + "</strong>, " + Math.round(cor.share) + "% del partito" + (cor.own ? " (la tua)" : "") + ". Più è forte, più i tuoi consiglieri ti seguono e più pesi nelle trattative. Se la mozione passa arriva il commissario e si vota entro 10 settimane.</p>" +
+      '<div class="party-directory">';
+    ts.forEach(function (t) {
+      var role = sflRole(t), block = sflBlock(t), cc = sflCouncil(t), mine = cc.seats.player || 0;
+      var majSeats = cc.maj.reduce(function (s, id) { return s + cc.seats[id]; }, 0);
+      var bar = '<div style="display:flex;height:8px;border-radius:4px;overflow:hidden;margin:.3rem 0">' + cc.maj.concat(cc.opp).map(function (id) { return '<i style="flex:' + cc.seats[id] + ";background:" + imParty(id).color + (id === "player" ? ";outline:2px solid var(--text)" : "") + '"></i>'; }).join("") + "</div>";
+      var ch = block ? null : Math.round(sflChance(t) * 100);
+      var lab = role === "opp" ? "Presenta la mozione di sfiducia" : role === "ally" ? "Ritira i tuoi consiglieri dalla maggioranza" : "Sfiducia interna al gruppo";
+      h += '<div class="party-row" style="display:block"><div class="party-row-head"><strong>' + fxEsc(t.name) + '</strong> <span class="chip ' + (role === "opp" ? "neutral" : role === "ally" ? "warning" : "good") + '">' + (t.kind === "regione" ? "Regione" : "Comune") + " · " + (role === "opp" ? "all'opposizione" : role === "ally" ? "governa un alleato" : "governa il tuo partito") + "</span></div>" +
+        '<div class="party-row-sub">' + "Alla guida: " + fxEsc(t.leader || "—") + " (" + fxEsc(imParty(t.gov).short) + ") · gradimento " + Math.round(sflApproval(t)) + "% · maggioranza " + majSeats + "/" + cc.N + " · tuoi consiglieri " + mine + (t.holder.sflComm ? " · <strong>commissariato</strong>" : "") + "</div>" + bar +
+        '<button type="button" class="ghost-btn" data-sfl="' + fxEsc(t.key) + '"' + (block ? " disabled" : "") + ">" + lab + (ch !== null ? " · probabilità " + (ch < 25 ? "bassa" : ch < 55 ? "media" : "alta") + " (" + ch + "%)" : "") + "</button>" +
+        (block ? '<div class="ci-hint" style="margin:.2rem 0 0">' + block + "</div>" : "") + "</div>";
+    });
+    return h + "</div></details></section>";
+  }
+  var sflOrigRegPanel = renderRegionsPanel;
+  renderRegionsPanel = function () { var h = sflOrigRegPanel.apply(this, arguments); try { return sflPanel() + h; } catch (e) { if (window.console) console.error(e); return h; } };
+  var sflOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () { var r = await sflOrigCore.apply(this, arguments); try { if (sflOn()) sflClearComm(); } catch (e) {} return r; };
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("[data-sfl]"); if (!b || b.disabled || !state || !state.player) return;
+    var t = sflTargets().filter(function (x) { return x.key === b.getAttribute("data-sfl"); })[0]; if (!t) return;
+    var role = sflRole(t);
+    var q = role === "opp" ? "Presentare la mozione di sfiducia contro " + sflWho(t) + "?" : role === "ally" ? "Ritirare i tuoi consiglieri e far cadere " + sflWho(t) + "? Gli alleati lo vivranno come un tradimento." : "Chiedere al gruppo di sostituire " + t.leader + "?";
+    if (!window.confirm(q)) return;
+    sflResolve(t.key);
+  });
 
 
   render();
