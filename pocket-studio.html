@@ -291,6 +291,34 @@ function dspLib(){
   return{SC,key,fft,yin,notes,lufs,pitchTrack,autopitch,stretch,render,denoise,split,bpm,midi,nearest,degUp};
 }
 const DSP=dspLib();
+/* Intonazione in diretta per la cuffia: stesse regole di autopitch, ma campione per campione.
+   Ascolta la voce, segna i periodi e riscrive l'uscita con grani lunghi due periodi (PSOLA), con 8 ms di ritardo.
+   Gira nel thread audio: niente DOM e niente allocazioni pesanti dentro process(). */
+function tuneProc(D){
+  const N=16384,M=N-1,V={classic:[[0,1,0]],hard:[[0,1,0]],duet:[[0,.8,0],['d2',.55,0]],big:[[0,.75,0],['d2',.45,-.7],['d4',.4,.7],['o-',.35,0]],robot:[['r',1,0]],deep:[['o-',.9,0],[0,.3,0]],high:[['o+',.8,0],[0,.35,0]],choir:[[0,.6,0],[.12,.4,-.8],[-.12,.4,.8],['d2',.3,-.4],['d-3',.3,.4]]};
+  registerProcessor('ps-tune',class extends AudioWorkletProcessor{
+    constructor(o){super();this.x=new Float32Array(N);this.n=0;this.H=Math.round(sampleRate*.005);this.L=Math.round(sampleRate*.008);
+      this.ds=Math.max(1,Math.round(sampleRate/22050));this.s=sampleRate/this.ds;this.lo=Math.ceil(this.s/70);this.W=Math.round(this.s*.012);this.y=new Float32Array(this.W+this.lo+4);this.d=new Float32Array(this.lo+4);
+      this.f=0;this.c=0;this.last=0;this.tgt=0;this.m=0;this.mk=[{t:0,p:this.H,v:0}];this.set(o.processorOptions);this.port.onmessage=e=>this.set(e.data)}
+    set(o){if(!this.o||o.mode!==this.o.mode)this.vs=(V[o.mode]||V.classic).map(([sh,g,pan])=>({sh,g,pl:pan>0?1-pan:1,pr:pan<0?1+pan:1,ts:Math.max(0,this.n-this.L)+this.H,q:[]}));this.o=o}
+    pitch(){const y=this.y,L=y.length,ds=this.ds,b=this.n-L*ds;if(b<0)return;for(let i=0;i<L;i++){let v=0;for(let k=0;k<ds;k++)v+=this.x[(b+i*ds+k)&M];y[i]=v/ds}
+      const f=D.yin(y,0,this.W,this.s,Math.floor(this.s/1000),this.lo,this.d),o=this.o;this.f=f;if(!f){this.last=0;this.c=0;return}
+      const m=this.m=D.midi(f);let t=D.nearest(m,o.key,o.scale);if(this.last&&Math.abs(this.last-m)<Math.abs(t-m)+.3)t=this.last;this.last=this.tgt=t;
+      this.c+=((t-m)*o.amt-this.c)*(o.speed<=1?1:1-Math.exp(-5/o.speed))}
+    mark(){for(;;){const l=this.mk[this.mk.length-1],v=this.f>0,p=v?sampleRate/this.f:this.H,r=v?Math.floor(p*.2):0;let q=Math.round(l.t+p);if(q+r>=this.n)return;
+      if(v){let b=-9,bi=q;for(let k=q-r;k<=q+r;k++){const z=this.x[k&M];if(z>b){b=z;bi=k}}q=bi}this.mk.push({t:q,p,v,m:this.m,c:this.c,g:this.tgt});if(this.mk.length>64)this.mk.shift()}}
+    ratio(k,sh){if(!k.v)return 1;const o=this.o;let s;if(sh==='r'){let r=48+o.key;if(r>54)r-=12;s=r-k.m}else if(sh==='o-')s=k.c-12;else if(sh==='o+')s=k.c+12;else if(typeof sh==='string')s=k.c+D.degUp(k.g,o.key,o.scale,+sh.slice(1))-k.g;else s=k.c+sh;return Math.pow(2,Math.max(-24,Math.min(24,s))/12)}
+    process(I,O){const a=I[0],l=O[0][0],r=O[0][1]||l,n=l.length;
+      for(let i=0;i<n;i++){this.x[this.n&M]=a.length?(a[1]?(a[0][i]+a[1][i])/2:a[0][i]):0;this.n++;if(this.n%this.H===0)this.pitch()}
+      this.mark();const o0=this.n-n-this.L;
+      for(const v of this.vs)for(let i=0;i<n;i++){const o=o0+i;
+        for(;;){/* il grano nuovo parte dal segno più vicino già ascoltato per intero */
+          let k=this.mk[0];for(let z=this.mk.length-1;z>=0;z--){const c=this.mk[z];if(c.t<=v.ts+this.L-n){k=c;if(z&&Math.abs(this.mk[z-1].t-v.ts)<Math.abs(c.t-v.ts))k=this.mk[z-1];break}}
+          if(o<v.ts-k.p)break;v.q.push({s:v.ts,a:k.t,l:Math.max(1,Math.min(k.p,v.ts-o+1)),r:k.p});v.ts=Math.max(o,v.ts)+Math.max(8,k.p/this.ratio(k,v.sh))}
+        let y=0,w=0;for(let z=v.q.length-1;z>=0;z--){const g=v.q[z],k=o-g.s;if(k>=g.r){v.q.splice(z,1);continue}if(k<=-g.l)continue;const h=.5+.5*Math.cos(Math.PI*k/(k<0?g.l:g.r)),p=g.a+k,b=Math.floor(p),e=p-b;w+=h;y+=h*(this.x[b&M]*(1-e)+this.x[(b+1)&M]*e)}
+        y*=v.g/Math.max(.7,w);l[i]+=y*v.pl;if(r!==l)r[i]+=y*v.pr}
+      return true}})}
+let tuneU;const tuneUrl=()=>tuneU||=URL.createObjectURL(new Blob(['('+tuneProc+')(('+dspLib+')())'],{type:'text/javascript'}));
 let wk,wid=0;const wq=new Map();
 function callDsp(fn,ch,sr,o){
   return new Promise((ok,no)=>{
@@ -545,7 +573,7 @@ const MAS={none:['Nessuno'],uni:['Universale',1.5,-.5,1.5,-20,2,.08,1.1],warm:['
 /* ============ 4. PROGETTO ============ */
 let P=null,last=new Map(),hist=[],hi=0,saveT=0,dirty=false,DRAG=false;
 const BUF=new Map(),DER=new Map(),PEAK=new WeakMap();
-const S=Object.assign({snap:.25,metro:false,count:true,lat:0,oct:4,mon:false,dev:'',stereo:false,quant:true,nl:.25,punch:false,tk:true,nick:''},JSON.parse(localStorage.getItem('ps-set')||'{}'));
+const S=Object.assign({snap:.25,metro:false,count:true,lat:0,oct:4,mon:false,dev:'',stereo:false,quant:true,nl:.25,punch:false,tk:true,mtune:false,nick:''},JSON.parse(localStorage.getItem('ps-set')||'{}'));
 const saveS=()=>localStorage.setItem('ps-set',JSON.stringify(S));
 const spb=()=>60/P.bpm,trk=id=>P.tracks.find(t=>t.id===id);
 const findClip=id=>{for(const t of P.tracks)for(const c of t.clips)if(c.id===id)return{t,c};return null};
@@ -708,7 +736,16 @@ async function mic(){
   catch(_){node=AC.createScriptProcessor(2048,S.stereo?2:1,1);node.onaudioprocess=e=>m.cb?.({f:Math.round((e.playbackTime||AC.currentTime)*AC.sampleRate)-2048,c:Array.from({length:e.inputBuffer.numberOfChannels},(_,i)=>e.inputBuffer.getChannelData(i).slice())})}
   src.connect(node);node.connect(z);m.node=node;MIC=m;monitor();return m}
 function micOff(){if(!MIC)return;MIC.stream.getTracks().forEach(t=>t.stop());try{MIC.src.disconnect();MIC.node.disconnect()}catch(_){}MIC=null;try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(_){}}
-function monitor(){if(!MIC)return;if(MIC.mt){try{MIC.src.disconnect(MIC.mt)}catch(_){}MIC.mt=null}const t=trk(sel.t);if(S.mon&&t?.type==='audio'&&E.tr.get(t.id)){MIC.mt=E.tr.get(t.id).i;MIC.src.connect(MIC.mt)}}
+/* autotune in cuffia: si sente solo dal vivo, la registrazione resta pulita e modificabile */
+const liveTune=t=>!!(S.mon&&S.mtune&&t?.type==='audio'&&t.ap.on);
+let tunK='';
+function tuneSync(){const t=trk(sel.t);if(!MIC)return;if(liveTune(t)!==!!MIC.lt)return monitor();if(!MIC.tn)return;const o=apOf(t);if(!o)return;const k=JSON.stringify(o);if(k!==tunK){tunK=k;MIC.tn.port.postMessage(o)}}
+function monitor(){const m=MIC;if(!m)return;const id=m.mv=(m.mv||0)+1;for(const x of[m.mt,m.tn])if(x)try{m.src.disconnect(x)}catch(_){}try{m.tn?.disconnect()}catch(_){}m.mt=null;m.lt=false;
+  const t=trk(sel.t),h=t&&E.tr.get(t.id);if(!S.mon||t?.type!=='audio'||!h)return;
+  if(!liveTune(t)){m.mt=h.i;m.src.connect(h.i);return}
+  m.lt=true;const go=()=>{if(MIC!==m||m.mv!==id)return;tunK='';m.src.connect(m.tn);m.tn.connect(h.i);tuneSync()};
+  if(m.tn)go();else if(!AC.audioWorklet)noTune();else(AC.psTune||=AC.audioWorklet.addModule(tuneUrl())).then(()=>{if(MIC!==m||m.mv!==id)return;m.tn=new AudioWorkletNode(AC,'ps-tune',{outputChannelCount:[2],processorOptions:apOf(t)});m.tn.onprocessorerror=noTune;go()}).catch(noTune);
+  function noTune(){S.mtune=false;saveS();monitor();renderDock();toast('Questo browser non riesce ad applicare l\'autotune in diretta. Lo senti comunque sulla registrazione.')}}
 async function startRec(sync0){ /* sync0() → istante AC comune a tutti i partecipanti */
   if(T.rec)return stopRec();if(T.on)stop();ac();
   let t=trk(sel.t);if(!t||t.type==='bus'){t=newTrack('audio');P.tracks.push(t);sel.t=t.id;commit();renderAll()}
@@ -1018,7 +1055,7 @@ function renderTabs(){const t=trk(sel.t);$('#tabs').innerHTML=TABS.map(([k,l,i])
 function setTab(k){UI.tab=k;$('#studio').classList.remove('shut');renderTabs();renderDock();draw()}
 const edClip=()=>{const f=findClip([...sel.clips][0]);return f||null};
 let DOCKDRAW=null,obs=null;function dockDraw(){DOCKDRAW?.()}
-function renderDock(keep){if(!P)return;const D=$('#dock');if(keep&&D.contains(document.activeElement)&&/text|number|TEXTAREA|SELECT/i.test(document.activeElement.type||''))return;const sc=[D.scrollTop,$('.mix',D)?.scrollLeft||0];DOCKDRAW=null;const t=trk(sel.t);D.innerHTML={play:dPlay,edit:dEdit,rack:dRack,mixer:dMix,fx:dFx,loops:dLoops,looper:dLooper}[UI.tab](t);({play:iPlay,edit:iEdit,rack:iRack,mixer:iMix,fx:iFx}[UI.tab])?.(t);D.scrollTop=sc[0];if($('.mix',D))$('.mix',D).scrollLeft=sc[1];DOCKDRAW?.()}
+function renderDock(keep){if(!P)return;tuneSync();const D=$('#dock');if(keep&&D.contains(document.activeElement)&&/text|number|TEXTAREA|SELECT/i.test(document.activeElement.type||''))return;const sc=[D.scrollTop,$('.mix',D)?.scrollLeft||0];DOCKDRAW=null;const t=trk(sel.t);D.innerHTML={play:dPlay,edit:dEdit,rack:dRack,mixer:dMix,fx:dFx,loops:dLoops,looper:dLooper}[UI.tab](t);({play:iPlay,edit:iEdit,rack:iRack,mixer:iMix,fx:iFx}[UI.tab])?.(t);D.scrollTop=sc[0];if($('.mix',D))$('.mix',D).scrollLeft=sc[1];DOCKDRAW?.()}
 function renderAll(keep){if(!P||$('#studio').hidden)return;renderTop(keep);renderBar();renderHeads();renderTabs();renderDock(keep);clipTools();const e=$('#empty');e.hidden=P.tracks.length>0;e.innerHTML='Tocca + per aggiungere una traccia, oppure scegli un loop qui sotto.';draw()}
 const need=(m,b='')=>`<div style="padding:26px 0;text-align:center"><p class="dim">${m}</p>${b}</div>`;
 
@@ -1026,7 +1063,7 @@ const need=(m,b='')=>`<div style="padding:26px 0;text-align:center"><p class="di
 function dPlay(t){
   if(!t)return need('Nessuna traccia.',bt('addtrack','Aggiungi una traccia','red'));
   if(t.type==='bus')return`<p>Il gruppo <b>${esc(t.name)}</b> riceve le tracce che gli assegni dal mixer: un solo volume e gli stessi plugin per tutte.</p><div class="opts">${P.tracks.filter(x=>x.type!=='bus').map(x=>bt('tobus|'+x.id,esc(x.name),x.out===t.id?'on':'')).join('')}</div>`;
-  if(t.type==='audio')return`<div class="row wrap" style="margin-bottom:8px">${bt('rec',ic('rec')+(T.rec?'Ferma':'Registra'),'red')}${bt('presets2','Preset voce')}${bt('mon','Ascolta in cuffia',S.mon?'on':'')}${bt('count','Conteggio',S.count?'on':'')}${bt('tks','Take',S.tk?'on':'')}${bt('punch','Punch nella zona',S.punch?'on':'')}${bt('stereo',S.stereo?'Stereo':'Mono')}${bt('mics','Microfono')}${bt('tuner','Accordatore')}${bt('impaudio','Importa audio')}</div><canvas id="scope" style="width:100%;height:70px;background:#191716;border-radius:8px"></canvas><p class="dim sm" style="margin:8px 0">${S.tk?'Registra di nuovo dallo stesso punto e la prova si aggiunge come nuovo take. Con la ripetizione attiva ogni giro è un take.':'Take spenti: una nuova registrazione sostituisce quella sotto.'} Per l'ascolto in diretta usa le cuffie, altrimenti fischia.</p>${takeRow(t,takeClip(t))}<div class="fxs">${nrCard(t)}${apCard(t)}</div>`;
+  if(t.type==='audio')return`<div class="row wrap" style="margin-bottom:8px">${bt('rec',ic('rec')+(T.rec?'Ferma':'Registra'),'red')}${bt('presets2','Preset voce')}${bt('mon','Ascolta in cuffia',S.mon?'on':'')}${bt('mtune','Autotune in cuffia',liveTune(t)?'on':'')}${bt('count','Conteggio',S.count?'on':'')}${bt('tks','Take',S.tk?'on':'')}${bt('punch','Punch nella zona',S.punch?'on':'')}${bt('stereo',S.stereo?'Stereo':'Mono')}${bt('mics','Microfono')}${bt('tuner','Accordatore')}${bt('impaudio','Importa audio')}</div><canvas id="scope" style="width:100%;height:70px;background:#191716;border-radius:8px"></canvas><p class="dim sm" style="margin:8px 0">${S.tk?'Registra di nuovo dallo stesso punto e la prova si aggiunge come nuovo take. Con la ripetizione attiva ogni giro è un take.':'Take spenti: una nuova registrazione sostituisce quella sotto.'} Per l'ascolto in diretta usa le cuffie, altrimenti fischia.</p>${takeRow(t,takeClip(t))}<div class="fxs">${nrCard(t)}${apCard(t)}</div>`;
   if(t.type==='inst')return`<div class="row bar2" style="height:44px">${bt('inst',esc(t.inst==='syn'?'Synth personale':t.inst==='smp'?t.smp?.name||'Campione':IM[t.inst].name),'red')}${bt('syn','Modifica suono')}${bt('oct|-1','−','','aria-label="Ottava giù"')}<span class="sm">Ott. ${S.oct}</span>${bt('oct|1','+','','aria-label="Ottava su"')}${bt('lock','Solo in scala',S.lock?'on':'')}${bt('quant','Quantizza',S.quant?'on':'')}<label class="pr" style="grid-template-columns:70px 90px 44px">${'<span>Portamento</span>'}<input type="range" data-s="gl|${t.id}" min="0" max=".5" step=".01" value="${t.gl}"><output>${Math.round(t.gl*1000)} ms</output></label></div><div id="keys"></div>`;
   return`<div class="row" style="height:44px;overflow-x:auto">${t.type==='drum'?dsel('kit|'+t.id,Object.fromEntries(Object.entries(KITS).map(([k,v])=>[k,v[0]])),t.kit)+bt('quant','Quantizza',S.quant?'on':''):bt('pedit','Modifica pad',UI.pedit?'on':'')+bt('fillpads','Carica più file')}<span class="dim sm">${t.type==='samp'?'Tocca un pad vuoto per caricare o registrare un suono':'Tasti A–K e W–P da tastiera'}</span></div><div id="pads">${[12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3].map(i=>{const p=t.pads[i],e=t.type==='samp'&&!p;return`<button data-pad="${i}" class="${e?'none':''}" style="background:${COL[(t.col+(i>>2))%COL.length]}">${esc(t.type==='drum'?DN[i]:p?p.name:'Pad '+(i+1))}</button>`}).join('')}</div>`}
 function iPlay(t){
@@ -1039,7 +1076,7 @@ const nrCard=t=>`<div class="fx${t.nr.on?'':' off'}"><header><h3>Togli rumore</h
 /* clip con i take da mostrare: quella selezionata oppure quella sotto il cursore */
 const takeClip=t=>t.clips.find(c=>c.takes&&sel.clips.has(c.id))||t.clips.find(c=>c.takes&&c.start<=T.pos+1e-6&&cEnd(t,c)>T.pos)||t.clips.find(c=>c.takes);
 const takeRow=(t,c)=>c?.takes?`<div class="row wrap" style="margin-bottom:8px"><span class="dim">Take</span>${c.takes.map((k,i)=>bt('take|'+i+'|'+c.id,i+1,k===c.buf?'on':'')).join('')}${bt('takex|'+c.id,'Elimina questo take')}</div>`:'';
-const apCard=t=>`<div class="fx${t.ap.on?'':' off'}"><header><h3>Intonazione automatica</h3>${bt('apon|'+t.id,t.ap.on?'Attiva':'Spenta',t.ap.on?'red':'')}</header><div class="row wrap" style="margin-bottom:6px">${dsel('ap|'+t.id+'|mode',APM,t.ap.mode,'aria-label="Carattere"')}${dsel('ap|'+t.id+'|key',{'-1':'Tonalità del progetto',...KEYS},t.ap.key,'aria-label="Tonalità"')}${t.ap.key<0?'':dsel('ap|'+t.id+'|scale',SCN,t.ap.scale,'aria-label="Scala"')}</div>${rng2('ap|'+t.id+'|amt','Quantità',0,100,1,t.ap.amt,t.ap.amt+' %')}${rng2('ap|'+t.id+'|speed','Velocità',0,300,1,t.ap.speed,t.ap.speed+' ms')}<p class="dim sm" style="margin:4px 0 0">0 ms dà l'effetto robotico della trap, oltre 80 ms resta naturale. Si applica alle registrazioni della traccia, non all'ascolto in diretta. Per correggere nota per nota apri la clip in Editor.</p></div>`;
+const apCard=t=>`<div class="fx${t.ap.on?'':' off'}"><header><h3>Intonazione automatica</h3>${bt('apon|'+t.id,t.ap.on?'Attiva':'Spenta',t.ap.on?'red':'')}</header><div class="row wrap" style="margin-bottom:6px">${dsel('ap|'+t.id+'|mode',APM,t.ap.mode,'aria-label="Carattere"')}${dsel('ap|'+t.id+'|key',{'-1':'Tonalità del progetto',...KEYS},t.ap.key,'aria-label="Tonalità"')}${t.ap.key<0?'':dsel('ap|'+t.id+'|scale',SCN,t.ap.scale,'aria-label="Scala"')}</div>${rng2('ap|'+t.id+'|amt','Quantità',0,100,1,t.ap.amt,t.ap.amt+' %')}${rng2('ap|'+t.id+'|speed','Velocità',0,300,1,t.ap.speed,t.ap.speed+' ms')}<p class="dim sm" style="margin:4px 0 0">0 ms dà l'effetto robotico della trap, oltre 80 ms resta naturale. Si applica alle registrazioni della traccia. Per sentirlo anche mentre canti attiva “Autotune in cuffia” nella scheda Registra. Per correggere nota per nota apri la clip in Editor.</p></div>`;
 
 /* Editor: clip audio, piano roll, step */
 function dEdit(t){
@@ -1221,6 +1258,7 @@ const A={
   oct(d){S.oct=cl(S.oct+ +d,0,7);saveS();renderDock()},lock(){S.lock=!S.lock;saveS();renderDock()},quant(){S.quant=!S.quant;saveS();renderDock()},count(){S.count=!S.count;saveS();renderDock()},stereo(){S.stereo=!S.stereo;saveS();renderDock()},
   tks(){S.tk=!S.tk;saveS();renderDock()},
   punch(){S.punch=!S.punch;if(S.punch&&!P.loop.on){P.loop.on=true;commit();renderBar()}saveS();renderDock();draw();if(S.punch)toast('Si registra solo nella zona evidenziata: trascinala sul righello.')},
+  async mtune(){const t=trk(sel.t);if(t?.type!=='audio')return;const on=!liveTune(t);S.mtune=on;if(on){S.mon=true;if(!t.ap.on){t.ap.on=true;commit();t.clips.forEach(c=>derive(t,c))}}saveS();try{if(on)await mic();monitor();if(on)toast('Canta: ti senti già intonato. Usa cuffie con il filo, quelle Bluetooth hanno troppo ritardo.')}catch(e){S.mon=false;S.mtune=false;saveS();toast(e.name==='NotAllowedError'?'Permesso microfono negato: attivalo nelle impostazioni del browser.':e.message)}renderDock();draw()},
   async mon(){S.mon=!S.mon;try{if(S.mon){await mic();monitor()}else if(!T.rec)micOff()}catch(e){S.mon=false;toast('Microfono non disponibile')}renderDock();loopDraw()},
   async mics(){try{ac();await mic();const l=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');dlg(`<h2>Microfono</h2><div class="fld"><span>Ingresso</span>${dsel('dev',Object.fromEntries([['','Predefinito'],...l.filter(d=>d.deviceId&&d.deviceId!=='default').map((d,i)=>[d.deviceId,d.label||'Ingresso '+(i+1)])]),S.dev)}</div>${rng2('lat','Latenza',-100,300,1,S.lat,S.lat+' ms')}<p class="dim sm">Se le registrazioni suonano in ritardo sulla base, togli le cuffie, alza il volume e premi Calibra: l'app misura il ritardo da sola.</p><div class="row wrap">${bt('calib','Calibra','red')}${bt('shut','Fatto')}</div>`)}catch(e){toast(e.name==='NotAllowedError'?'Permesso microfono negato: attivalo nelle impostazioni del browser.':e.message||'Microfono non disponibile')}},
   async calib(){try{await mic();const got=[];MIC.cb=d=>got.push(d);const t0=AC.currentTime+.3,N=5;for(let i=0;i<N;i++)click(t0+i*.4,true);await new Promise(r=>setTimeout(r,400*N+800));MIC.cb=null;const sr=AC.sampleRate,f0=got[0].f,l=got.at(-1),x=new Float32Array(l.f+l.c[0].length-f0);got.forEach(d=>x.set(d.c[0],d.f-f0));const base=(outLat()+(AC.baseLatency||0));let mx=0;for(const v of x)mx=Math.max(mx,Math.abs(v));const r=[];for(let i=0;i<N;i++){const s=Math.floor((t0+i*.4)*sr)-f0,e=Math.min(x.length,s+Math.floor(.38*sr));for(let j=Math.max(0,s);j<e;j++)if(Math.abs(x[j])>mx*.35){r.push((j-s)/sr);break}}r.sort((a,b)=>a-b);if(mx<.01||r.length<4||r.at(-2)-r[1]>.012)return toast('Non sento bene i click: alza il volume, togli le cuffie e riprova.');S.lat=Math.round((r[r.length>>1]-base)*1000);saveS();toast('Latenza calibrata: '+S.lat+' ms');shut()}catch(e){toast('Calibrazione non riuscita')}},
@@ -1344,7 +1382,7 @@ const SL={
   swing(v,e){P.swing=+v;out(e,Math.round(v*100)+' %')},
   fx(v,e,id,k){const f=fxH().fx.find(f=>f.id===id),d=FX[f.type][1].find(d=>d[0]===k);if(d[5]==='trk')f.p[k]=v;else if(Array.isArray(d[5]))f.p[k]=+v;else{let x=pv(d,+v);if(['nota','bit','st'].includes(d[5]))x=Math.round(x);f.p[k]=x;out(e,fv(d,x))}},
   nr(v,e,id){trk(id).nr.amt=+v;out(e,v+' %')},
-  ap(v,e,id,k){const t=trk(id);t.ap[k]=k==='mode'||k==='scale'?v:+v;if(k==='amt')out(e,v+' %');if(k==='speed')out(e,v+' ms')},
+  ap(v,e,id,k){const t=trk(id);t.ap[k]=k==='mode'||k==='scale'?v:+v;if(k==='amt')out(e,v+' %');if(k==='speed')out(e,v+' ms');tuneSync()},
   sy(v,e,k){const y=trk(sel.t).syn;y[k]=k==='f'?40*Math.pow(450,+v):+v;out(e,k==='f'?Math.round(y.f)+' Hz':(+v).toFixed(k==='uni'||k==='sp'||k==='vd'?0:2))},sw(v,e,i,j){const w=trk(sel.t).syn.w[i];w[j]=j==='0'?v:+v;out(e,j==='3'?Math.round(v*100)+' %':v)},smproot(v,e){trk(sel.t).smp.root=+v;out(e,nn(+v))},
   cg(v,e,id){eC(id).c.gain=+v;out(e,gdb(+v))},cs(v,e,id){eC(id).c.semi=+v;out(e,v+' st')},ct(v,e,id){setStretch(eC(id).c,+v);out(e,Math.round(v*100)+' %')},cfi(v,e,id){const c=eC(id).c;c.fi=Math.min(+v,c.dur-c.fo);out(e,c.fi.toFixed(2)+' s')},cfo(v,e,id){const c=eC(id).c;c.fo=Math.min(+v,c.dur-c.fi);out(e,c.fo.toFixed(2)+' s')},
   pd(v,e,id,i,k){const p=trk(id).pads[i];p[k]=k==='name'?v:+v;if(k==='a')p.a=Math.min(p.a,(p.b||1e9)-.01);if(k==='b')p.b=Math.max(p.b,p.a+.01);out(e,k==='vol'?gdb(+v):k==='semi'?v+' st':(+v).toFixed(2)+' s')},
