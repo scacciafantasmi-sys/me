@@ -26391,9 +26391,9 @@
   function genericAmendmentOptions(topic) {
     var n = topic.noun, m = topic.metric || "economia";
     return [
-      ["Più risorse e controlli pubblici", "Rafforza la normativa su " + n + " con più fondi pubblici e più controlli.", m + ":1.1,bilancio:-1.2", "sx"],
-      ["Riordino mirato", "Corregge solo le norme che non funzionano su " + n + ", senza costi aggiuntivi.", m + ":0.6,corruzione:0.2", "c"],
-      ["Meno vincoli e burocrazia", "Semplifica le regole su " + n + " e lascia più spazio ai privati.", m + ":0.6,aziende:0.5", "dx"]
+      ["Più risorse e controlli pubblici", "Rafforza la normativa " + interrSu(n) + " con più fondi pubblici e più controlli.", m + ":1.1,bilancio:-1.2", "sx"],
+      ["Riordino mirato", "Corregge solo le norme che non funzionano " + interrSu(n) + ", senza costi aggiuntivi.", m + ":0.6,corruzione:0.2", "c"],
+      ["Meno vincoli e burocrazia", "Semplifica le regole " + interrSu(n) + " e lascia più spazio ai privati.", m + ":0.6,aziende:0.5", "dx"]
     ];
   }
   function amendmentOptionsFor(topic) {
@@ -26582,14 +26582,15 @@
       var myPos = LEFT_RIGHT_POSITION[proposer.familyId], govPos = LEFT_RIGHT_POSITION[govFam];
       baseProb = (myPos === undefined || govPos === undefined) ? 0.18 : clamp(0.5 - (Math.abs(myPos - govPos) / 6) * 0.46, 0.03, 0.5);
     }
-    var brief = proposer.name + " deposita in Parlamento una proposta di modifica su " + topic.noun +
-      (isGovProposer ? ", forte dei numeri della maggioranza di governo." : ", cercando il sostegno delle altre forze parlamentari.") +
+    var cpuOpt = cpuAmendOption(topic, proposer);
+    var brief = proposer.name + " deposita in Parlamento una proposta che modifica " + cpuAmendWhat(topic, cpuOpt) +
+      (isGovProposer ? " La presenta forte dei numeri della maggioranza di governo." : " Cerca il sostegno delle altre forze parlamentari.") +
       " Come si schiera il tuo gruppo sul voto finale?";
     return {
       id: "ai_dynamic", kind: "situazione", localDynamic: false,
       eyebrow: (isGovProposer ? "Modifica di legge della maggioranza di governo" : "Modifica di legge di un partito d'opposizione") + " — vota anche il tuo gruppo",
       cat: "Modifica di Legge", title: topic.title + " (" + proposer.short + ")", brief: brief,
-      cpuAmendmentMeta: { proposerId: proposer.id, proposerName: proposer.name, metric: topic.metric, noun: topic.noun, baseProb: baseProb, isGovProposer: isGovProposer },
+      cpuAmendmentMeta: { proposerId: proposer.id, proposerName: proposer.name, metric: topic.metric, noun: topic.noun, baseProb: baseProb, isGovProposer: isGovProposer, option: cpuOpt },
       choices: [
         { label: "Vota a favore", mozioneVote: "favore", effects: {}, result: "" },
         { label: "Vota contro", mozioneVote: "contro", effects: {}, result: "" },
@@ -26630,13 +26631,26 @@
     var margin = (yes - need) / (total * 0.018);
     return clamp(1 / (1 + Math.exp(-margin)), 0.02, 0.98);
   }
+  // Segnalato da un giocatore: «vorrei che fosse più chiaro cosa fa questa legge, cosa modifica». Le
+  // modifiche degli altri partiti dicevano solo «X viene aggiornata». Ora ognuna porta una modifica
+  // concreta (scelta tra le tre del tema, secondo la linea del partito), con cosa cambia e gli effetti.
+  function cpuAmendOption(topic, proposer) {
+    var opts = amendmentOptionsFor(topic), pos = LEFT_RIGHT_POSITION[proposer.familyId];
+    var lean = pos === undefined ? "c" : pos <= -0.9 ? "sx" : pos >= 0.9 ? "dx" : "c";
+    return opts.filter(function (o) { return o.lean === lean; })[0] || opts[1] || opts[0];
+  }
+  function cpuAmendWhat(topic, opt) {
+    return "la normativa " + interrSu(topic.noun) + (opt ? ": «" + opt.label + "». " + opt.desc + " Effetti attesi: " + amendmentEffectsLabel(opt.effects) + "." : ".");
+  }
   function resolveCpuAmendmentChoice(dossier, choice) {
     var p = state.player;
     var meta = dossier.cpuAmendmentMeta || {};
     var prob = cpuProposalPassChance(meta, choice.mozioneVote, 0.25);
     var passed = Math.random() < prob;
     var delta = passed ? rand(0.35, 0.8) : rand(-0.08, 0.08);
-    if (meta.metric) state.countryProfile[meta.metric] = clamp(state.countryProfile[meta.metric] + delta, 1, 10);
+    if (meta.option && passed) {
+      Object.keys(meta.option.effects).forEach(function (k) { var v = meta.option.effects[k]; if (k === "bilancio") { if (state.bilancioStato) spesaStrutturale(-v); } else applyCountryMetricDelta(k, v * rand(0.22, 0.32)); });
+    } else if (meta.metric) state.countryProfile[meta.metric] = clamp(state.countryProfile[meta.metric] + delta, 1, 10);
     if (meta.proposerId && state.partyRelations && state.partyRelations[meta.proposerId] !== undefined) {
       var relDelta = choice.mozioneVote === "favore" ? rand(2, 5) : choice.mozioneVote === "contro" ? -rand(2, 5) : 0;
       if (relDelta) state.partyRelations[meta.proposerId] = clamp(state.partyRelations[meta.proposerId] + relDelta, 0, 100);
@@ -26652,12 +26666,12 @@
     var voteNote = choice.mozioneVote === "favore" ? "con il voto favorevole anche del tuo gruppo"
       : choice.mozioneVote === "contro" ? "nonostante il voto contrario del tuo gruppo" : "con il tuo gruppo astenuto";
     var esito = passed
-      ? "La proposta di modifica di " + meta.proposerName + " su " + meta.noun + " viene approvata in via definitiva dall'Aula, " + voteNote + ": " + meta.noun + " viene aggiornata."
-      : "La proposta di modifica di " + meta.proposerName + " su " + meta.noun + " viene respinta dall'Aula, " + voteNote + ": il tema resta comunque acceso nel dibattito pubblico.";
+      ? "La proposta di modifica di " + meta.proposerName + " " + interrSu(meta.noun) + (meta.option ? " («" + meta.option.label + "»)" : "") + " viene approvata in via definitiva dall'Aula, " + voteNote + ". Cosa cambia: " + (meta.option ? meta.option.desc + " Effetti: " + amendmentEffectsLabel(meta.option.effects) + "." : "cambia la normativa " + interrSu(meta.noun) + ".")
+      : "La proposta di modifica di " + meta.proposerName + " " + interrSu(meta.noun) + (meta.option ? " («" + meta.option.label + "»)" : "") + " viene respinta dall'Aula, " + voteNote + ": la normativa " + interrSu(meta.noun) + " resta com'era, ma il tema resta acceso nel dibattito pubblico.";
     if (passed) {
       if (!p.acceptedAmendments) p.acceptedAmendments = [];
       p.acceptedAmendments.push(dossier.title.split(" (")[0]);
-      recordEnactedPolicy(dossier.title.split(" (")[0], "Modifica approvata (proposta da " + meta.proposerName + "): " + meta.noun + " viene aggiornata. Il paese prende atto del cambiamento: non verrà riproposta.", meta.metric);
+      recordEnactedPolicy(dossier.title.split(" (")[0], "Modifica approvata (proposta da " + meta.proposerName + "): " + (meta.option ? "«" + meta.option.label + "». " + meta.option.desc : "cambia la normativa " + interrSu(meta.noun) + ".") + " Il paese prende atto del cambiamento: non verrà riproposta.", meta.metric);
     }
     state.log.unshift({ week: state.turn, title: dossier.title, choiceLabel: choice.label, result: esito, headlines: [], type: "mozione", cat: "Modifica di Legge" });
     var amendmentProposer = partyById(meta.proposerId);
@@ -26697,13 +26711,13 @@
       var cg = isGovProposer ? (passed ? rand(1.1, 2.4) : -rand(1.1, 2.4)) : (passed ? -rand(1.1, 2.4) : rand(1.1, 2.4));
       state.consensoGoverno = clamp(state.consensoGoverno + cg, 0, 100);
     }
-    var title = topic.title + " (" + proposer.short + ")";
+    var title = topic.title + " (" + proposer.short + ")", bgOpt = cpuAmendOption(topic, proposer);
     var esito = passed
-      ? "La proposta di modifica di " + proposer.name + " su " + topic.noun + " viene approvata in via definitiva dall'Aula: " + topic.noun + " viene aggiornata."
-      : "La proposta di modifica di " + proposer.name + " su " + topic.noun + " viene respinta dall'Aula: il tema resta comunque acceso nel dibattito pubblico.";
+      ? "La proposta di modifica di " + proposer.name + " " + interrSu(topic.noun) + " («" + bgOpt.label + "») viene approvata in via definitiva dall'Aula. Cosa cambia: " + bgOpt.desc
+      : "La proposta di modifica di " + proposer.name + " " + interrSu(topic.noun) + " («" + bgOpt.label + "») viene respinta dall'Aula: la normativa resta com'era, ma il tema resta acceso nel dibattito pubblico.";
     if (passed) {
       if (state.player) { if (!state.player.acceptedAmendments) state.player.acceptedAmendments = []; if (state.player.acceptedAmendments.indexOf(topic.title) === -1) state.player.acceptedAmendments.push(topic.title); }
-      recordEnactedPolicy(title.split(" (")[0], "Modifica approvata (proposta da " + proposer.name + "): " + topic.noun + " viene aggiornata. Il paese prende atto del cambiamento: non verrà riproposta.", topic.metric);
+      recordEnactedPolicy(title.split(" (")[0], "Modifica approvata (proposta da " + proposer.name + "): «" + bgOpt.label + "». " + bgOpt.desc + " Il paese prende atto del cambiamento: non verrà riproposta.", topic.metric);
     }
     state.log.unshift({ week: state.turn, title: title, choiceLabel: proposer.short, result: esito, headlines: [], type: "mozione", cat: "Modifica di Legge" });
     recordPolicyOutcome("Modifica di Legge", title.split(" (")[0], passed, proposer.name, topic.metric);
@@ -51339,6 +51353,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "25 dicembre 2026", m: "partito", t: "Correzioni dalle segnalazioni: guerra, tasse, voti, modifiche di legge, alleanze", x: "Dichiarare guerra: in alcuni browser dentro le app (TikTok, Instagram) la finestra di conferma veniva bloccata e il tasto sembrava non rispondere; ora compare un avviso e basta toccare di nuovo il tasto, e se qualcosa blocca la dichiarazione il gioco dice cosa. Bilancio: il grafico delle entrate segue le aliquote vere, quindi un'imposta azzerata sparisce. Voto in Aula: il tabellone animato mostra i voti veri, gli stessi del risultato. Modifiche di legge degli altri partiti: ora dicono cosa cambia davvero e con quali effetti. Alleanze: un elenco spiega perché alcuni partiti non sono invitabili (già in un'altra coalizione, oppure troppo distanti da un tuo alleato finché i rapporti non arrivano a 60)." },
     { d: "24 dicembre 2026", m: "partito", t: "Guerra civile: quando il paese si spacca", x: "Non serve un regime: la guerra civile può scoppiare con qualunque governo, ma solo in condizioni molto difficili. Devono restare accesi insieme, per 4 settimane di fila, tre segnali: felicità dei cittadini sotto 3/10, fiducia nel governo sotto il 30% e differenze estreme tra le regioni. Un'Europa instabile (guerra in Ucraina in escalation, guerra mondiale, spread oltre 450, uscita dall'UE) accorcia la miccia a 3 settimane. Se il divario è tra Nord e Sud insorgono le regioni che stanno peggio; se è estremo ovunque, la guerra è in tutta Italia. Ogni settimana un dossier: chi governa sceglie tra esercito, tavolo di pace e piano per i territori, chi è all'opposizione tra tregua, ribelli o istituzioni. Se vincono i ribelli il governo cade e si vota. I segnali si seguono nella pagina Paese." },
     { d: "24 dicembre 2026", m: "carriera", t: "Carriera: sfiducia al sindaco e al presidente di regione", x: "Segnalato da chi gioca in carriera: la sfiducia era solo nella modalità partito. Ora, se siedi in consiglio comunale o regionale, nella scheda Comune o Regione trovi la mozione di sfiducia, anche contro un'amministrazione della tua parte. I voti si contano sul consiglio vero, e conta la tua corrente: più è forte nel partito, più consiglieri del tuo gruppo ti seguono. Se passa, consiglio sciolto, commissario e voto dopo 11 settimane; sfiduciare la propria parte costa fiducia nel partito." },
     { d: "23 dicembre 2026", m: "partito", t: "Sfiducia a sindaci e presidenti di regione", x: "Nella pagina Territorio c'è la nuova sezione «Sfiducia a sindaci e presidenti di regione». Ogni consiglio comunale e regionale ha i suoi seggi: il 60% alla coalizione di chi governa, il resto alle altre, in base ai voti locali. Dall'opposizione puoi presentare una mozione di sfiducia; da alleato di chi governa puoi ritirare i tuoi consiglieri e far cadere la giunta (gli alleati non la prenderanno bene); dove governa il tuo partito puoi sostituire chi guida con un voto interno al gruppo. Conta la forza della tua corrente: decide quanti dei tuoi consiglieri ti seguono e quanto pesi nelle trattative. Se la mozione passa arriva il commissario e si vota entro 10 settimane, con il tavolo della coalizione per scegliere il nuovo nome." },
@@ -67530,6 +67545,30 @@
     var w = clamp(v / max * 100, 0, 100), m = mark / max * 100, bad = good === "low" ? v > mark : v < mark;
     return '<div class="bl-g"><div class="bl-gh"><span>' + label + '</span><b class="' + (bad ? "bad" : "ok") + '">' + (txt || fmt1(v).replace(".", ",") + "%") + '</b></div><div class="bl-gb"><span style="width:' + w.toFixed(1) + '%" class="' + (bad ? "bad" : "ok") + '"></span><i style="left:' + m.toFixed(1) + '%"></i></div><div class="bl-gm" style="padding-left:calc(' + m.toFixed(1) + '% - 1.5rem)">' + markLbl + "</div></div>";
   }
+  // Segnalato da un giocatore: «alcune tasse, seppure rimosse, rimangono nel conto delle entrate». La
+  // composizione delle entrate era a quote fisse: un'imposta azzerata restava nel grafico. Ora ogni voce
+  // viene dalle aliquote vere (stesso modello di fiscalRevenueShare), in proporzione alle entrate attuali.
+  function blRevenueParts() {
+    var fp = state.fiscalPolicy, base = freshFiscalPolicy();
+    var fixed = [["Contributi sociali", 0.131, "#19a974"], ["Altre entrate", 0.0638, "#8a8f98"]];
+    if (!fp || state.currencyAbolished) return [["Contributi sociali", 0.29, "#19a974"], ["IRPEF", 0.23, "#3b82f6"], ["IVA", 0.155, "#e3b23c"], ["IRES e imposte sulle imprese", 0.06, "#6d5bd0"], ["Altre imposte e accise", 0.17, "#e0607e"], ["Altre entrate", 0.095, "#8a8f98"]];
+    fiscalExtraEnsure(fp);
+    var avg = function (a) { return a.reduce(function (s2, br) { return s2 + (+br.aliquota || 0); }, 0) / a.length; };
+    var ex = function (g) { return FISCAL_EXTRA.filter(function (x) { return x.g === g; }).reduce(function (s2, x) { return s2 + x.share * fiscalRateYield((+fp[x.k] || 0) / base[x.k]); }, 0); };
+    var pat = +fp.patrimoniale || 0;
+    var parts = [
+      fixed[0],
+      ["IRPEF", FISCAL_GETTITO.irpef * fiscalRateYield(avg(fp.irpef) / avg(base.irpef)), "#3b82f6"],
+      ["IVA", FISCAL_GETTITO.iva * fiscalRateYield((+fp.ivaOrdinaria || 0) / base.ivaOrdinaria) + ex("IVA"), "#e3b23c"],
+      ["IRES e imposte sulle imprese", FISCAL_GETTITO.ires * fiscalRateYield((+fp.ires || 0) / base.ires), "#6d5bd0"],
+      ["Accise", ex("Accise"), "#e0607e"],
+      ["Addizionali e bolli", ex("Tributi locali e bolli"), "#f08c3a"],
+      ["Patrimoniale", FISCAL_GETTITO.patrimonialePunto * pat * Math.max(0, 1 - 0.08 * pat), "#2f4f8f"],
+      fixed[1]
+    ];
+    var tot = parts.reduce(function (s2, x) { return s2 + Math.max(0, x[1]); }, 0) || 1;
+    return parts.map(function (x) { return [x[0], Math.max(0, x[1]) / tot, x[2]]; });
+  }
   function blOverviewHtml() {
     var b = bilancioEnsure(); if (!b) return "";
     var u = usciteTotali(), saldo = b.entrate - u, pil = state.pilMld || BILANCIO_PIL_BASE, debMld = state.debitoPil * pil / 100;
@@ -67540,14 +67579,14 @@
     spesa.push(["Pubblica amministrazione e altro", Math.max(0.02, 1 - used), "#8a8f98"]);
     var tot = spesa.reduce(function (s, x) { return s + x[1]; }, 0);
     var segU = spesa.map(function (x) { return { l: x[0], v: x[1] / tot * u, c: x[2] }; });
-    var entr = [["Contributi sociali", 0.29, "#19a974"], ["IRPEF", 0.23, "#3b82f6"], ["IVA", 0.155, "#e3b23c"], ["IRES e imposte sulle imprese", 0.06, "#6d5bd0"], ["Altre imposte e accise", 0.17, "#e0607e"], ["Altre entrate", 0.095, "#8a8f98"]];
-    var segE = entr.map(function (x) { return { l: x[0], v: x[1] * b.entrate, c: x[2] }; });
+    var entr = blRevenueParts();
+    var segE = entr.filter(function (x) { return x[1] > 0.0005; }).map(function (x) { return { l: x[0], v: x[1] * b.entrate, c: x[2] }; });
     var h = '<div class="bl-kpis">' +
       '<div class="bl-k"><span>Entrate</span><b>' + blMld(b.entrate) + '</b></div><div class="bl-k"><span>Uscite</span><b>' + blMld(u) + "</b>" + (Math.abs(b.extra || 0) >= 1 ? '<small>di cui una tantum ' + blMld(b.extra) + "</small>" : "") + '</div>' +
       '<div class="bl-k ' + (saldo >= 0 ? "good" : "bad") + '"><span>Saldo</span><b>' + (saldo >= 0 ? "+" : "") + blMld(saldo) + '</b></div><div class="bl-k"><span>PIL</span><b>' + blMld(pil) + "</b></div></div>" +
       '<div class="bl-gauges">' + blGauge("Deficit / PIL", Math.max(0, state.deficitPil), 8, 3, "limite UE 3%", "low") + blGauge("Debito / PIL", state.debitoPil, 200, 60, "obiettivo UE 60%", "low") + blGauge("Spread BTP-Bund", spread, 500, 250, "allarme 250", "low", Math.round(spread) + " punti") + "</div>" +
       '<div class="bl-donuts">' + blDonut(segU, u, "Dove vanno i soldi", "Uscite") + blDonut(segE, b.entrate, "Da dove arrivano i soldi", "Entrate") + "</div>" +
-      '<p class="ci-hint">Composizione stimata sulla struttura reale della spesa italiana; gli interessi crescono con il debito e con lo spread. Totali, saldo, deficit e debito sono quelli veri della partita.</p>';
+      '<p class="ci-hint">Le uscite sono stimate sulla struttura reale della spesa italiana; gli interessi crescono con il debito e con lo spread. Le entrate seguono le aliquote che hai fissato: un\'imposta azzerata sparisce dal grafico. Il totale delle entrate si adegua alle nuove aliquote nel giro di qualche mese (metà della strada in circa 3 mesi), perché il gettito arriva con le scadenze fiscali. Totali, saldo, deficit e debito sono quelli veri della partita.</p>';
     return h;
   }
   function blManovraHtml() {
@@ -71726,6 +71765,107 @@
   }
   var gcwOrigPop = renderPopulationPanel;
   renderPopulationPanel = function () { var h = gcwOrigPop.apply(this, arguments); try { return gcwPanel() + h; } catch (e) { if (window.console) console.error(e); return h; } };
+
+
+  // ---------- Perché un partito non è invitabile ----------
+  // Segnalato da un giocatore: «FdI è uscito dalla coalizione, volevo invitarlo nella mia ma non compare
+  // tra gli invitabili». Il gioco nasconde i partiti già in un'altra coalizione e quelli troppo distanti
+  // sull'asse sinistra-destra (a meno di rapporti cordiali), ma non lo diceva. Ora l'elenco lo spiega.
+  function cixReason(party) {
+    var p = state.player, rel = Math.round(state.partyRelations[party.id] || 50);
+    var inBloc = null;
+    ["centrodestra", "campolargo"].forEach(function (id) { if (COALITIONS[id].members.indexOf(party.id) !== -1) inBloc = COALITIONS[id].label; });
+    (state.dynamicCoalitions || []).forEach(function (c) { if (c.members.indexOf(party.id) !== -1) inBloc = c.label; });
+    if (inBloc) return "è già in «" + inBloc + "»: deve prima uscirne";
+    var fams = currentCoalitionFamilyIds();
+    if (wouldExceedCoalitionSpread(fams, party.familyId) && rel < CORDIALE_RELATION_THRESHOLD) {
+      var pos = LEFT_RIGHT_POSITION[party.familyId], far = null, gap = -1;
+      var coal = p.allianceId ? coalitionById(p.allianceId) : null;
+      (coal ? coal.members : []).forEach(function (mid) { var m = partyById(mid); if (!m) return; var d = Math.abs((LEFT_RIGHT_POSITION[m.familyId] || 0) - pos); if (d > gap) { gap = d; far = m; } });
+      return "troppo distante sull'asse sinistra-destra" + (far ? " da " + far.name + ", che è nella tua coalizione" : " dalla tua linea") + ". Diventa invitabile con rapporti cordiali: almeno " + CORDIALE_RELATION_THRESHOLD + " (ora " + rel + "). Migliorali dalla pagina Partiti";
+    }
+    return null;
+  }
+  var cixOrigCoal = renderCoalitionPanel;
+  renderCoalitionPanel = function () {
+    var h = cixOrigCoal.apply(this, arguments);
+    try {
+      var p = state.player; if (!p || !h || isPR()) return h;
+      var rows = activeParties().map(function (pt) { var r = cixReason(pt); return r ? "<li><strong>" + fxEsc(pt.name) + "</strong>: " + r + ".</li>" : ""; }).filter(Boolean);
+      if (!rows.length) return h;
+      var add = '<details class="log" style="margin-top:.6rem"><summary>Perché alcuni partiti non sono invitabili (' + rows.length + ')<span>▾</span></summary><ul class="ci-hint" style="margin:.4rem 0 0 1rem;padding:0">' + rows.join("") + "</ul></details>";
+      var i = h.lastIndexOf("</section>");
+      return i !== -1 ? h.slice(0, i) + add + h.slice(i) : h + add;
+    } catch (e) { if (window.console) console.error(e); return h; }
+  };
+  // ---------- Conferme bloccate dal browser ----------
+  // Segnalato da un giocatore: «quando mi dice di cliccare per portare la mozione in Parlamento, il tasto
+  // non dà nessuna risposta». Alcuni browser dentro le app (TikTok, Instagram...) bloccano in silenzio le
+  // finestre di conferma: la conferma risponde "no" all'istante e il click sembra non fare nulla. Nessuna
+  // persona annulla in meno di 40 millisecondi: in quel caso si chiede di toccare di nuovo il tasto.
+  (function () {
+    var orig = window.confirm ? window.confirm.bind(window) : null, last = null, lastT = 0;
+    window.confirm = function (msg) {
+      var t = Date.now(), r = false;
+      try { r = orig ? orig(msg) : false; } catch (e) { r = false; }
+      if (r) return true;
+      if (Date.now() - t > 40) return false;
+      if (last === msg && Date.now() - lastT < 10000) { last = null; return true; }
+      last = msg; lastT = Date.now();
+      try { showSaveStatus("Conferma: " + String(msg).slice(0, 160) + " Tocca di nuovo lo stesso tasto entro 10 secondi per procedere.", true); } catch (e2) {}
+      return false;
+    };
+  })();
+  // Il tasto della guerra non resta più muto: se qualcosa blocca la dichiarazione, lo dice.
+  document.addEventListener("click", function (e) {
+    var b = e.target && e.target.closest && e.target.closest("#war-declare-btn"); if (!b || b.disabled) return;
+    var t = state.turn;
+    setTimeout(function () {
+      try {
+        if (state.playerWar || state.phase === "result" || state.turn !== t) return;
+        var can = canDeclareWar(), tgt = nationById(warDraft.target), mot = playerWarMotiveById(warDraft.motive);
+        var why = !can.ok ? can.why : !tgt ? "Scegli il paese." : !nationIsWarTarget(tgt) ? "Non puoi attaccare " + tgt.name + " (alleanze UE/NATO o neutralità)." : !mot ? "Scegli una motivazione." : !playerWarMotiveCheck(mot, tgt.id).ok ? playerWarMotiveCheck(mot, tgt.id).why : null;
+        if (why) showSaveStatus("Dichiarazione non presentata: " + why, true);
+      } catch (e3) {}
+    }, 60);
+  }, true);
+
+  // ---------- Il tabellone del voto mostra i voti veri ----------
+  // Segnalato da un giocatore: «quando ci sono tanti consensi per una mozione o legge, il grafico non
+  // rispecchia il numero reale dei voti». L'animazione del voto inventava una quota di sì (52-64% se
+  // passava). Ora legge il tabellino vero dell'esito (Favorevoli, Contrari, Astenuti) e mostra quello.
+  var vttOrigAnn = buildEnactmentAnnouncement;
+  buildEnactmentAnnouncement = function (opts) {
+    var h = vttOrigAnn.apply(this, arguments);
+    try {
+      if (opts && !opts.popularVote) {
+        var t = String(h).replace(/<[^>]+>/g, " ");
+        var y = /Favorevoli\s+(\d+)/i.exec(t), n = /Contrari\s+(\d+)/i.exec(t), a = /Astenuti\s+(\d+)/i.exec(t);
+        if (y && n) {
+          if (!state.vttTallies || state.vttTallies.turn !== state.turn) state.vttTallies = { turn: state.turn, list: [] };
+          state.vttTallies.list.push({ yes: +y[1], no: +n[1], abst: a ? +a[1] : 0, passed: !!opts.passed, used: false });
+        }
+      }
+    } catch (e) {}
+    return h;
+  };
+  var vttOrigNums = axVoteNumbers;
+  axVoteNumbers = function (e) {
+    var r = vttOrigNums.apply(this, arguments);
+    try {
+      if (e && e.type === "voto" && state.vttTallies && state.vttTallies.turn === state.turn) {
+        var cand = state.vttTallies.list.filter(function (x) { return !x.used && x.passed === !!e.passed; }), t = cand[cand.length - 1];
+        if (t) {
+          cand.forEach(function (x) { x.used = true; });
+          var tot = t.yes + t.no + t.abst, k = tot > 400 ? 400 / tot : 1;
+          r.yes = Math.round(t.yes * k); r.no = Math.round(t.no * k); r.abst = Math.round(t.abst * k); r.passed = !!e.passed;
+          r.ft = r.gov && /tuo partito|governo/i.test(e.proposer || "") ? Math.max(0, Math.min(60, r.gov - r.yes)) : 0;
+          r.realTot = tot;
+        }
+      }
+    } catch (e2) {}
+    return r;
+  };
 
 
   render();
