@@ -33979,6 +33979,7 @@
         state.currentDossierId = CONGRESSO_DOSSIER.id;
       }
       if (d.mode === "prima") prAfterFound(isTakeover, takeoverParty);
+      else if (typeof rkySeedRealSeats === "function") rkySeedRealSeats(isTakeover ? takeoverParty : null);
       save();
       render();
       openTutorialPanel();
@@ -51353,6 +51354,10 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "26 dicembre 2026", m: "partito", t: "Seggi veri a inizio partita", x: "Richiesto da un giocatore: una partita nuova parte dai seggi usciti dalle politiche del 25 settembre 2022, alla Camera e al Senato. Prima l'emiciclo era una proiezione sui sondaggi, e partiti oggi fuori dal Parlamento (come Potere al Popolo) avevano già dei seggi. Se prendi il comando di un partito esistente, parti con i suoi deputati e senatori veri." },
+    { d: "26 dicembre 2026", m: "partito", t: "Allargare la maggioranza", x: "Richiesto da un giocatore: da Palazzo Chigi puoi proporre a un partito di entrare nel governo a legislatura in corso, in cambio di un ministero. L'intesa dipende dai rapporti, dalla distanza politica e dalla fiducia nel governo. Lo trovi in Coalizioni e Alleanze." },
+    { d: "26 dicembre 2026", m: "partito", t: "Simbolo della coalizione e nome del gruppo", x: "Richiesto da un giocatore: se guidi una coalizione (anche Centrodestra o Campo Largo, se sei la forza principale) puoi caricarne il simbolo e cambiarle nome. Puoi anche scegliere il nome completo del tuo gruppo parlamentare, che compare nell'emiciclo." },
+    { d: "26 dicembre 2026", m: "partito", t: "Tassi d'interesse su debito e prestiti", x: "Richiesto da un giocatore: c'è un tasso della banca centrale che segue i prezzi, un costo medio del debito che segue tasso e spread, e una spesa per interessi vera che pesa sul deficit. I tassi su mutui e prestiti frenano o spingono casa, imprese e crescita. I prestiti chiesti dal partito ora si restituiscono, con gli interessi. Tutto in Scheda Paese, sotto il bilancio." },
     { d: "26 dicembre 2026", m: "partito", t: "Franchi tiratori contati davvero, e la maggioranza che si spacca", x: "Il tabellone del voto mostrava sempre 60 franchi tiratori. Ora i franchi tiratori sono solo i voti segreti che mancano rispetto alla linea dei gruppi; i partiti di maggioranza che votano contro o si astengono apertamente sono indicati a parte, uno per uno. E se la tua maggioranza si spacca su una tua proposta, devi decidere: chiedere il voto di fiducia (se passa ne esci più forte, se no il governo cade), convocare un vertice, tirare dritto o dimetterti." },
     { d: "26 dicembre 2026", m: "partito", t: "Riforme costituzionali: da 8 a 24, con una pausa tra l'una e l'altra", x: "Sedici nuove riforme con effetti veri: abolizione delle Province e del CNEL, voto ai sedicenni, referendum propositivo, neutralità climatica, diritto all'abitare, retribuzione minima, fondo di coesione per il Sud, riforma del CSM, limite di due mandati, tetto alla pressione fiscale, servizio civile obbligatorio, immunità parlamentare, parità di genere, diritti digitali e sanità universale. Dopo ogni iter concluso servono 16 settimane prima di avviarne un altro: in un mandato non si fanno più tutte, bisogna scegliere." },
     { d: "25 dicembre 2026", m: "partito", t: "Correzioni dalle segnalazioni: guerra, tasse, voti, modifiche di legge, alleanze", x: "Dichiarare guerra: in alcuni browser dentro le app (TikTok, Instagram) la finestra di conferma veniva bloccata e il tasto sembrava non rispondere; ora compare un avviso e basta toccare di nuovo il tasto, e se qualcosa blocca la dichiarazione il gioco dice cosa. Bilancio: il grafico delle entrate segue le aliquote vere, quindi un'imposta azzerata sparisce. Voto in Aula: il tabellone animato mostra i voti veri, gli stessi del risultato. Modifiche di legge degli altri partiti: ora dicono cosa cambia davvero e con quali effetti. Alleanze: un elenco spiega perché alcuni partiti non sono invitabili (già in un'altra coalizione, oppure troppo distanti da un tuo alleato finché i rapporti non arrivano a 60)." },
@@ -67575,7 +67580,7 @@
     var b = bilancioEnsure(); if (!b) return "";
     var u = usciteTotali(), saldo = b.entrate - u, pil = state.pilMld || BILANCIO_PIL_BASE, debMld = state.debitoPil * pil / 100;
     var spread = typeof state.spreadBps === "number" ? state.spreadBps : 120;
-    var interessi = clamp(debMld * (0.022 + spread / 10000 * 0.6), u * 0.05, u * 0.16);
+    var interessi = state.interessiMld ? Math.min(state.interessiMld, u * 0.4) : clamp(debMld * (0.022 + spread / 10000 * 0.6), u * 0.05, u * 0.16);
     var spesa = [["Pensioni", 0.29, "#6d5bd0"], ["Sanità", 0.135, "#e0607e"], ["Interessi sul debito", interessi / u, "#c8443a"], ["Istruzione e ricerca", 0.085, "#3b82f6"], ["Welfare e assistenza", 0.095, "#19a974"], ["Difesa e sicurezza", 0.06, "#2f4f8f"], ["Trasporti e infrastrutture", 0.05, "#d99a1c"]];
     var used = spesa.reduce(function (s, x) { return s + x[1]; }, 0);
     spesa.push(["Pubblica amministrazione e altro", Math.max(0.02, 1 - used), "#8a8f98"]);
@@ -72082,6 +72087,282 @@
       }
     } catch (err) { if (window.console) console.error(err); }
     return r;
+  };
+
+
+  // ---------- Richieste dei giocatori: seggi reali di partenza, allargamento della maggioranza,
+  // logo e nome della coalizione, nome del gruppo parlamentare ----------
+  // 1) Prima delle prime elezioni l'emiciclo era una proiezione sui sondaggi di oggi: partiti come
+  //    Potere al Popolo risultavano in Parlamento anche se nella realtà non ci sono. Ora una partita nuova
+  //    parte dai seggi veri usciti dalle politiche del 25 settembre 2022 (gruppi alla Camera e al Senato).
+  var RKY_REAL_2022 = {
+    camera: { fdi: 119, lega: 66, fi: 45, noimoderati: 8, pd: 70, avs: 12, piueuropa: 2, m5s: 52, azione: 12, italiaviva: 9, svp: 3, sudchiamanord: 2 },
+    senato: { fdi: 65, lega: 29, fi: 19, noimoderati: 2, pd: 40, avs: 4, m5s: 28, azione: 5, italiaviva: 4, svp: 2, sudchiamanord: 1, piueuropa: 1 }
+  };
+  function rkySeedRealSeats(takeoverParty) {
+    try {
+      if (!state.player || state.era === "pr") return;
+      var tid = takeoverParty && takeoverParty.id, out = { camera: {}, senato: {}, turn: 0, real2022: true };
+      ["camera", "senato"].forEach(function (ch) {
+        Object.keys(RKY_REAL_2022[ch]).forEach(function (id) {
+          var n = RKY_REAL_2022[ch][id];
+          if (id === tid) out[ch].player = n;
+          else if (partyById(id)) out[ch][id] = n;
+        });
+      });
+      state.parliamentSeats = out;
+      if (tid) {
+        var p = state.player, cam = out.camera.player || 0, sen = out.senato.player || 0;
+        p.seatsCamera = cam; p.seatsSenato = sen; p.inParliament = cam + sen > 0; p.everElected = p.inParliament;
+        if (!p.inParliament) p.parliamentRole = null;
+        else if (!p.parliamentRole) p.parliamentRole = (state.govEntity && (state.govEntity.memberIds || []).indexOf(tid) !== -1) ? "governo" : "opposizione";
+      }
+    } catch (e) { if (window.console) console.error(e); }
+  }
+  var rkyOrigHemi = renderParliamentHemicycles;
+  renderParliamentHemicycles = function () {
+    var h = rkyOrigHemi.apply(this, arguments);
+    if (state.parliamentSeats && state.parliamentSeats.real2022) {
+      h = h.replace(/Composizione reale del Parlamento \(elezioni della settimana 0\)/, "Composizione reale del Parlamento (politiche del 25 settembre 2022)")
+        .replace(/<p class="ci-hint">L'emiciclo uscito davvero dalle urne[^<]*<\/p>/, '<p class="ci-hint">I seggi veri della legislatura in corso, usciti dalle politiche del 25 settembre 2022: restano questi fino alle prossime elezioni politiche, quando a decidere saranno i tuoi voti.</p>');
+    }
+    return h;
+  };
+
+  // 2) Nome completo del gruppo parlamentare (es. "Partito – Coalizione – Gruppo europeo")
+  function rkyGroupName() { var p = state.player; return p && p.groupName ? p.groupName : null; }
+  function rkyGroupDefault() {
+    var p = state.player, parts = [p.name];
+    var coal = p.allianceId && coalitionById(p.allianceId); if (coal && coal.label) parts.push(coal.label);
+    var eg = p.euGroup && EU_GROUPS.filter(function (g) { return g.id === p.euGroup; })[0]; if (eg) parts.push(eg.label.split(" — ")[0]);
+    return parts.join(" – ");
+  }
+  var rkyOrigEntries = buildHemicycleEntries;
+  buildHemicycleEntries = function () {
+    var e = rkyOrigEntries.apply(this, arguments), g = rkyGroupName();
+    if (g) e.forEach(function (x) { if (x.id === "player") x.label = g; });
+    return e;
+  };
+
+  // 3) Logo e nome della coalizione: per una coalizione tua, e anche per Centrodestra/Campo Largo se ne
+  //    sei la forza principale
+  var RKY_COAL_DEFAULT = {};
+  Object.keys(COALITIONS).forEach(function (id) { RKY_COAL_DEFAULT[id] = COALITIONS[id].label; });
+  function rkyApplyCoalNames() {
+    var ov = state.coalitionOverrides || {};
+    Object.keys(COALITIONS).forEach(function (id) { COALITIONS[id].label = (ov[id] && ov[id].label) || RKY_COAL_DEFAULT[id]; });
+  }
+  function rkyCoalLogo(id) { var ov = state.coalitionOverrides || {}; if (ov[id] && ov[id].logo) return ov[id].logo; var d = (state.dynamicCoalitions || []).filter(function (c) { return c.id === id; })[0]; return d && d.logo || null; }
+  function rkyLeadsCoalition() {
+    var p = state.player; if (!p || !p.allianceId) return false;
+    if (!COALITIONS[p.allianceId]) return true;
+    var coal = coalitionById(p.allianceId), mine = p.sondaggi || 0;
+    return liveCoalitionMemberIds(coal).every(function (mid) { return (state.parties[mid] || 0) <= mine; });
+  }
+  var rkyOrigCoalPanel = renderCoalitionPanel;
+  renderCoalitionPanel = function () {
+    rkyApplyCoalNames();
+    var h = rkyOrigCoalPanel.apply(this, arguments);
+    try {
+      var p = state.player, extra = "";
+      if (p.allianceId) {
+        var coal = coalitionById(p.allianceId), logo = rkyCoalLogo(p.allianceId), col = p.color || "#5b71b8";
+        if (rkyLeadsCoalition()) {
+          extra += '<div class="field" style="margin-top:0.8rem"><label class="field-label">Simbolo e nome della coalizione</label><div class="logo-upload-row">' + partyBadgeHtml(coal ? coal.label : "Coalizione", col, logo, 56) +
+            '<div class="logo-upload-actions"><button type="button" class="save-bar-btn" data-trigger-file-input="rky-coal-logo">' + (logo ? "Cambia logo" : "Carica un logo") + '</button><input type="file" id="rky-coal-logo" accept="image/*" style="display:none">' +
+            (logo ? '<button type="button" class="save-bar-btn" data-rky-coal-logo-rm="1">Rimuovi</button>' : "") + "</div></div>" +
+            (COALITIONS[p.allianceId] ? '<div class="rename-row"><input type="text" id="rky-coal-name" maxlength="60" placeholder="Nome della coalizione" value="' + fxEsc(coal ? coal.label : "") + '"><button type="button" class="staff-btn hire" data-rky-coal-name="1">Rinomina</button>' +
+              ((state.coalitionOverrides || {})[p.allianceId] && state.coalitionOverrides[p.allianceId].label ? '<button type="button" class="staff-btn" data-rky-coal-name-reset="1">Nome originale</button>' : "") + "</div>" : "") +
+            '<p class="field-hint">Sei la forza principale della coalizione: puoi darle un simbolo e un nome. Li vedono tutti, alleati compresi.</p></div>';
+        } else if (logo) {
+          extra += '<div class="logo-upload-row" style="margin-top:0.6rem">' + partyBadgeHtml(coal ? coal.label : "", col, logo, 44) + '<span class="ci-hint">Simbolo della coalizione</span></div>';
+        }
+      }
+      if (p.inParliament) {
+        extra += '<div class="field" style="margin-top:0.8rem"><label class="field-label" for="rky-group-name">Nome del gruppo parlamentare</label><div class="rename-row"><input type="text" id="rky-group-name" maxlength="90" placeholder="' + fxEsc(rkyGroupDefault()) + '" value="' + fxEsc(p.groupName || "") + '">' +
+          '<button type="button" class="staff-btn hire" data-rky-group="1">Salva</button></div><p class="field-hint">Il nome completo con cui il tuo gruppo compare nell\'emiciclo. Esempio: «' + fxEsc(rkyGroupDefault()) + '». Lascialo vuoto per usare il nome del partito.</p></div>';
+      }
+      extra += rkyEnlargeHtml();
+      if (extra) { var i = h.lastIndexOf("</section>"); h = i !== -1 ? h.slice(0, i) + extra + h.slice(i) : h + extra; }
+    } catch (e) { if (window.console) console.error(e); }
+    return h;
+  };
+
+  // 4) Allargamento della maggioranza a legislatura in corso
+  function rkyCanEnlarge() {
+    var ge = state.govEntity, p = state.player;
+    return !!(ge && p && state.cabinet && state.cabinet.premierId === "player" && !state.regime && !state.snapElectionPending && !state.govMajorityLostCrisis && !state.pendingConsultazioni && !state.pendingCabinetFormation);
+  }
+  function rkyEnlargeCands() {
+    var ge = state.govEntity, seats = (state.parliamentSeats && state.parliamentSeats.camera) || {};
+    return activeParties().filter(function (pt) { return (ge.memberIds || []).indexOf(pt.id) === -1 && (seats[pt.id] || 0) > 0; });
+  }
+  function rkyEnlargeChance(pt) {
+    var p = state.player, rel = state.partyRelations && state.partyRelations[pt.id] !== undefined ? state.partyRelations[pt.id] : 50;
+    var a = LEFT_RIGHT_POSITION[p.family], b = LEFT_RIGHT_POSITION[pt.familyId], dist = (a !== undefined && b !== undefined) ? Math.abs(a - b) : 1.5;
+    var cg = state.consensoGoverno !== undefined ? state.consensoGoverno : 50;
+    var ge = state.govEntity, minority = ge && ge.minority;
+    return clamp(0.12 + (rel - 50) / 100 + (cg - 45) / 140 - dist * 0.12 + (minority ? 0.08 : 0), 0.03, 0.9);
+  }
+  function rkyEnlargeHtml() {
+    if (!rkyCanEnlarge()) return "";
+    var cands = rkyEnlargeCands(), seats = state.parliamentSeats && state.parliamentSeats.camera || {};
+    var cd = state.rkyEnlargeCd || {}, glob = (state.rkyEnlargeNext || 0) - state.turn;
+    var tot = govMajoritySeatTotals(state.govEntity);
+    var html = '<div style="margin-top:1rem"><p class="eyebrow">Allargare la maggioranza</p><p class="ci-hint">Da Palazzo Chigi puoi proporre a un partito di entrare nel governo a legislatura in corso, come succede davvero quando cambiano gli equilibri in Aula. In cambio chiede un ministero. Oggi la maggioranza ha <strong>' + tot.camera + "</strong> deputati e <strong>" + tot.senato + "</strong> senatori.</p>";
+    if (glob > 0) return html + '<p class="ci-hint">Hai appena aperto una trattativa: la prossima tra ' + glob + " settiman" + (glob === 1 ? "a" : "e") + ".</p></div>";
+    if (!cands.length) return html + '<p class="ci-hint">Nessun altro partito in Parlamento da coinvolgere.</p></div>';
+    html += '<div class="option-grid">' + cands.map(function (pt) {
+      var ch = rkyEnlargeChance(pt), left = (cd[pt.id] || 0) - state.turn;
+      return '<button type="button" class="option-card" data-rky-enlarge="' + pt.id + '"' + (left > 0 ? " disabled" : "") + '><span class="olabel">' + fxEsc(pt.name) + " · " + (seats[pt.id] || 0) + " deputati</span><span class=\"odesc\">" +
+        (left > 0 ? "Ha già detto no: riprova tra " + left + " settimane" : "Proponi l'ingresso nel governo · intesa " + (ch >= 0.6 ? "probabile" : ch >= 0.35 ? "possibile" : ch >= 0.15 ? "difficile" : "quasi impossibile") + " (" + Math.round(ch * 100) + "%)") + "</span></button>";
+    }).join("") + "</div></div>";
+    return html;
+  }
+  function rkyEnlarge(id) {
+    var pt = partyById(id), ge = state.govEntity, p = state.player; if (!pt || !ge || !rkyCanEnlarge()) return;
+    state.rkyEnlargeNext = state.turn + 4;
+    var ch = rkyEnlargeChance(pt), ok = Math.random() < ch, txt;
+    if (!state.partyRelations) state.partyRelations = {};
+    if (ok) {
+      ge.memberIds.push(id); if (!ge.extraAllyIds) ge.extraAllyIds = []; ge.extraAllyIds.push(id);
+      var cab = state.cabinet; if (!cab.ministries) cab.ministries = {};
+      var pool = (cab.ministries.tecnico && cab.ministries.tecnico.length) ? cab.ministries.tecnico : (cab.ministries.player || []);
+      var given = null;
+      if (pool.length > 1 || pool === cab.ministries.tecnico) { given = pool.pop(); }
+      cab.ministries[id] = given ? [given] : [];
+      if (given && cab.assignments) cab.assignments[given] = { holderId: id, name: generateStaffName(), source: pt.name };
+      var tot = govMajoritySeatTotals(ge); ge.minority = tot.camera < CAMERA_MAJORITY_SEATS || tot.senato < SENATO_MAJORITY_SEATS;
+      state.partyRelations[id] = clamp((state.partyRelations[id] || 50) + rand(5, 10), 0, 100);
+      state.consensoGoverno = clamp((state.consensoGoverno || 50) + rand(1, 3), 0, 100);
+      var a = LEFT_RIGHT_POSITION[p.family], b = LEFT_RIGHT_POSITION[pt.familyId];
+      if (a !== undefined && b !== undefined && Math.abs(a - b) >= 2) p.sondaggi = clamp(p.sondaggi - rand(0.2, 0.6), 0, playerPollCap());
+      txt = pt.name + " entra nella maggioranza di governo" + (given ? " e ottiene il ministero " + given : "") + ". Ora la maggioranza conta " + tot.camera + " deputati e " + tot.senato + " senatori." + (ge.minority ? " Resta comunque sotto la soglia della maggioranza assoluta in almeno una Camera." : "");
+      state.log.unshift({ week: state.turn, title: "La maggioranza si allarga", choiceLabel: pt.name, result: txt, headlines: [], type: "istituzioni", cat: "Governo" });
+      try { addDiaryEntry("La maggioranza si allarga", "Oggi " + pt.name + " entra nel governo. Più numeri in Aula, un alleato in più da tenere contento."); } catch (e) {}
+    } else {
+      if (!state.rkyEnlargeCd) state.rkyEnlargeCd = {}; state.rkyEnlargeCd[id] = state.turn + 16;
+      state.partyRelations[id] = clamp((state.partyRelations[id] || 50) - rand(1, 3), 0, 100);
+      txt = pt.name + " dice no: «Non entriamo in un governo che non condividiamo». La trattativa finisce sui giornali.";
+      state.log.unshift({ week: state.turn, title: "Allargamento della maggioranza: trattativa fallita", choiceLabel: pt.name, result: txt, headlines: [], type: "istituzioni", cat: "Governo" });
+    }
+    showSaveStatus(txt, !ok);
+  }
+  // bottoni
+  var rkyOrigBind = bindFileInputTriggers;
+  bindFileInputTriggers = function () {
+    var r = rkyOrigBind.apply(this, arguments);
+    try {
+      var app = document.getElementById("app") || document;
+      app.querySelectorAll("[data-rky-enlarge]").forEach(function (b) { if (b.__rky) return; b.__rky = 1; b.addEventListener("click", function () { rkyEnlarge(b.getAttribute("data-rky-enlarge")); save(); render(); }); });
+      var lf = document.getElementById("rky-coal-logo");
+      if (lf && !lf.__rky) { lf.__rky = 1; lf.addEventListener("change", function () { readAndResizeLogo(lf.files && lf.files[0], function (url) { rkySetCoal({ logo: url }); save(); render(); }); }); }
+      app.querySelectorAll("[data-rky-coal-logo-rm]").forEach(function (b) { if (b.__rky) return; b.__rky = 1; b.addEventListener("click", function () { rkySetCoal({ logo: null }); save(); render(); }); });
+      app.querySelectorAll("[data-rky-coal-name]").forEach(function (b) { if (b.__rky) return; b.__rky = 1; b.addEventListener("click", function () { var v = (document.getElementById("rky-coal-name").value || "").trim(); if (!v) { showSaveStatus("Scrivi un nome per la coalizione.", true); return; } rkySetCoal({ label: v }); save(); render(); showSaveStatus("Coalizione rinominata in “" + v + "”.", false); }); });
+      app.querySelectorAll("[data-rky-coal-name-reset]").forEach(function (b) { if (b.__rky) return; b.__rky = 1; b.addEventListener("click", function () { rkySetCoal({ label: null }); save(); render(); }); });
+      app.querySelectorAll("[data-rky-group]").forEach(function (b) { if (b.__rky) return; b.__rky = 1; b.addEventListener("click", function () { var v = (document.getElementById("rky-group-name").value || "").trim(); state.player.groupName = v || null; save(); render(); showSaveStatus(v ? "Gruppo parlamentare: “" + v + "”." : "Il gruppo usa di nuovo il nome del partito.", false); }); });
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  function rkySetCoal(ch) {
+    var p = state.player, id = p.allianceId; if (!id) return;
+    if (!COALITIONS[id]) { var d = (state.dynamicCoalitions || []).filter(function (c) { return c.id === id; })[0]; if (d) { if ("logo" in ch) d.logo = ch.logo; if (ch.label) d.label = ch.label; } return; }
+    if (!state.coalitionOverrides) state.coalitionOverrides = {};
+    var o = state.coalitionOverrides[id] || (state.coalitionOverrides[id] = {});
+    if ("logo" in ch) o.logo = ch.logo; if ("label" in ch) o.label = ch.label;
+    rkyApplyCoalNames();
+  }
+  var rkyOrigRender = render;
+  render = function () { try { rkyApplyCoalNames(); } catch (e) {} return rkyOrigRender.apply(this, arguments); };
+
+  // ---------- Tassi d'interesse: sul debito pubblico e sui prestiti ----------
+  // Richiesto da un giocatore («metti il tasso sui prestiti e sul debito»). Prima gli interessi sul debito
+  // erano solo una voce indicativa (il 9% delle uscite, fisso): il debito si poteva azzerare senza che
+  // costasse nulla tenerlo alto. Ora c'è un tasso della BCE che segue l'inflazione, un costo medio del
+  // debito che si adegua lentamente (il debito si rinnova un po' alla volta) a tasso BCE + spread, e una
+  // spesa per interessi vera che pesa sul deficit. I tassi sui prestiti a famiglie e imprese seguono a
+  // loro volta BCE e spread: tassi alti frenano casa, imprese e crescita, tassi bassi le spingono ma
+  // scaldano i prezzi. Anche i prestiti chiesti dal partito ora si restituiscono, con gli interessi.
+  var TDX_BASE_INT_PIL = 0.039;
+  function tdxEnsure() {
+    if (typeof state.tassoBce !== "number") state.tassoBce = 2.0;
+    if (typeof state.tassoDebito !== "number") state.tassoDebito = 2.9;
+  }
+  function tdxOwnCurrency() { return !!(state.leftEu || state.euExitDecided || isPR()); }
+  function tdxPrestiti() { tdxEnsure(); return state.tassoBce + 1.6 + (state.spreadBps || 120) / 200; }
+  function tdxInteressiMld() { tdxEnsure(); var debMld = (state.debitoPil || 0) * (state.pilMld || BILANCIO_PIL_BASE) / 100; return debMld * state.tassoDebito / 100; }
+  var tdxOrigDrift = driftBilancioStato;
+  driftBilancioStato = function () {
+    var r = tdxOrigDrift.apply(this, arguments);
+    try {
+      if (state.currencyAbolished || !state.bilancioStato) return r;
+      tdxEnsure();
+      var cp = state.countryProfile, pil = state.pilMld || BILANCIO_PIL_BASE;
+      // la banca centrale alza i tassi quando i prezzi corrono (inflazione bassa = prezzi stabili nella scheda)
+      var target = clamp(2 + (5 - cp.inflazione) * 0.7 + (tdxOwnCurrency() ? 1 + (state.spreadBps || 120) / 300 : 0), 0, 12);
+      state.tassoBce = clamp(state.tassoBce + clamp(target - state.tassoBce, -0.02, 0.02), 0, 12);
+      var debtTarget = state.tassoBce + 0.2 + (state.spreadBps || 120) / 150;
+      state.tassoDebito = clamp(state.tassoDebito + (debtTarget - state.tassoDebito) / 350, 0.2, 15);
+      var interessi = tdxInteressiMld();
+      state.interessiMld = interessi;
+      // le uscite strutturali già comprendono un costo medio del debito (circa il 3,9% del PIL):
+      // si aggiunge o si toglie solo la differenza con la spesa per interessi vera
+      var adj = (interessi - pil * TDX_BASE_INT_PIL) / 52;
+      var debMld = state.debitoPil * pil / 100 + adj;
+      state.debitoPil = clamp(debMld / pil * 100, 0, 300);
+      state.deficitPil = clamp(state.deficitPil + adj * 52 / pil * 100, -10, 30);
+      // i tassi sui prestiti frenano o spingono casa, imprese e crescita
+      var gap = tdxPrestiti() - 4.2;
+      cp.casa = clamp(cp.casa - gap * 0.006, 1, 10);
+      cp.aziende = clamp(cp.aziende - gap * 0.005, 1, 10);
+      cp.economia = clamp(cp.economia - gap * 0.003, 1, 10);
+      cp.inflazione = clamp(cp.inflazione + (state.tassoBce - 2) * 0.004, 1, 10);
+      // prestiti del partito: rata settimanale
+      var p = state.player;
+      if (p && p.prestiti && p.prestiti.length) {
+        p.prestiti = p.prestiti.filter(function (l) {
+          var rata = Math.min(l.residuo, l.rata);
+          p.fondi = (p.fondi || 0) - rata; l.residuo -= rata;
+          try { recordFondiLedger("Rata del prestito", -rata); } catch (e) {}
+          return l.residuo > 0.5;
+        });
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var tdxOrigChoice = resolveDossierChoice;
+  resolveDossierChoice = function (dossier, choice) {
+    var r = tdxOrigChoice.apply(this, arguments);
+    try {
+      var p = state.player, f = choice && choice.effects && choice.effects.fondi;
+      if (p && f > 0 && /prestito/i.test(choice.label || "")) {
+        var tasso = tdxPrestiti() + 2, tot = Math.round(f * (1 + tasso / 100));
+        if (!p.prestiti) p.prestiti = [];
+        p.prestiti.push({ turn: state.turn, capitale: f, tasso: tasso, residuo: tot, rata: tot / 52 });
+        if (state.resultData && typeof state.resultData.resultText === "string") state.resultData.resultText += " Il prestito si restituisce in un anno al " + fmt1(tasso) + "%: " + fmtEuro(tot) + " in tutto, " + fmtEuro(Math.round(tot / 52)) + " a settimana.";
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var tdxOrigBil = renderBilancioStato;
+  renderBilancioStato = function () {
+    var h = tdxOrigBil.apply(this, arguments);
+    try {
+      if (state.currencyAbolished) return h;
+      tdxEnsure();
+      var pil = state.pilMld || BILANCIO_PIL_BASE, int = state.interessiMld || tdxInteressiMld();
+      var blk = '<p class="eyebrow" style="margin-top:1rem">Tassi d\'interesse</p><div class="stat-grid">' +
+        '<div class="stat-tile"><div class="label">' + (tdxOwnCurrency() ? "Tasso della Banca d'Italia" : "Tasso BCE") + '</div><div class="row"><span class="value">' + fmt1(state.tassoBce) + '%</span></div></div>' +
+        '<div class="stat-tile"><div class="label">Costo medio del debito</div><div class="row"><span class="value">' + fmt1(state.tassoDebito) + '%</span></div></div>' +
+        '<div class="stat-tile"><div class="label">Spesa per interessi</div><div class="row"><span class="value">' + fmtEuroMld(int) + '</span></div><p class="ci-hint" style="margin:0">' + fmt1(int / pil * 100) + '% del PIL</p></div>' +
+        '<div class="stat-tile"><div class="label">Mutui e prestiti</div><div class="row"><span class="value">' + fmt1(tdxPrestiti()) + '%</span></div></div></div>' +
+        '<p class="ci-hint">La banca centrale alza i tassi quando i prezzi corrono e li abbassa quando sono stabili. Il costo del debito segue tasso e spread, ma lentamente: i titoli si rinnovano un po\' alla volta. Più debito e più spread vogliono dire più interessi da pagare, e quindi più deficit. Mutui e prestiti cari frenano casa, imprese e crescita.</p>';
+      var p = state.player;
+      if (p && p.prestiti && p.prestiti.length) blk += '<p class="ci-hint">Prestiti del partito da restituire: ' + p.prestiti.map(function (l) { return fmtEuro(Math.round(l.residuo)) + " al " + fmt1(l.tasso) + "% (" + fmtEuro(Math.round(l.rata)) + "/settimana)"; }).join(", ") + ".</p>";
+      h = h.replace(/interessi sul debito [^.<]*\./, "interessi sul debito " + fmtEuroMld(int) + ".");
+      var i = h.lastIndexOf("</section>");
+      return i !== -1 ? h.slice(0, i) + blk + h.slice(i) : h + blk;
+    } catch (e) { if (window.console) console.error(e); return h; }
   };
 
 
