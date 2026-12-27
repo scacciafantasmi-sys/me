@@ -24848,6 +24848,7 @@
   // Se approvata, resta in vigore per sempre (esattamente come state.electoralSystem dei referendum sopra)
   // finché non arriva una nuova legge elettorale o un referendum sul sistema di voto.
   var ELECTORAL_LAW_SISTEMA_OPTIONS = [
+    { id: "stabilicum", label: "Proporzionale con premio (Stabilicum)", desc: "La legge reale approvata nel 2026: chi supera il 42% prende 70 deputati e 35 senatori in più, fino a un massimo di 220 e 113. Sotto il 42%, proporzionale puro.", corruzioneDelta: -0.05 },
     { id: "proporzionale", label: "Proporzionale puro", desc: "Nessun premio di seggi: la ripartizione rispecchia fedelmente i voti.", corruzioneDelta: 0.2 },
     { id: "maggioritario", label: "Maggioritario a collegi uninominali", desc: "Premio implicito di seggi per il blocco che arriva primo.", corruzioneDelta: -0.15 },
     { id: "doppioturno", label: "Doppio turno di collegio", desc: "Premio ancora più marcato per il blocco che arriva primo al ballottaggio.", corruzioneDelta: -0.25 }
@@ -28696,7 +28697,7 @@
     foreignLeaders: {}, foreignLeaderRapport: {},
     orgDraft: { type: null, name: "", logoDataUrl: null, memberIds: [] },
     cpuMozioneCooldownTurn: 0, cpuLeggeCooldownTurn: 0, cpuAmendmentCooldownTurn: 0, cpuQuestionTimeCooldownTurn: 0, euParliamentVoteCooldownTurn: 0,
-    electoralSystem: null, electoralThresholdParty: 3, electoralThresholdCoalition: 10, electoralMajorityBonusExtra: 0,
+    electoralSystem: "stabilicum", electoralThresholdParty: 3, electoralThresholdCoalition: 10, electoralMajorityBonusExtra: 0,
     electoralLawDraft: { name: "", sistema: null, sogliaPartito: null, sogliaCoalizione: null, premioExtra: null },
     president: null, nextPresidentElectionTurn: 260, pendingPresidentElection: null, presidentReturnedLawTitles: [], mandatoEsplorativoCooldownTurn: 0, presidentTerm: null,
     govAllyDefectionCooldownTurn: 0,
@@ -28949,6 +28950,10 @@
     applyEraRoster(parsed.era);
     if (parsed.player) normalizeStaff(parsed.player);
     mergeDefaults(parsed, STATE_FIELD_DEFAULTS);
+    // Lo Stabilicum è la legge elettorale reale con cui si vota alle politiche 2027: un salvataggio che non
+    // ha ancora votato (prima legislatura, nessuna legge elettorale scelta) la adotta; chi ha già votato
+    // resta con le regole con cui ha giocato finora.
+    if (parsed.era !== "pr" && (parsed.electoralSystem === null || parsed.electoralSystem === undefined) && (parsed.legislature || 1) <= 1) parsed.electoralSystem = "stabilicum";
     if (!parsed.countryProfile) parsed.countryProfile = freshCountryProfile();
     else {
       // Gli indicatori specifici di ideologia (IDEOLOGY_EXTRA_METRICS) sono nuovi: un salvataggio
@@ -32611,11 +32616,44 @@
   // Ripartisce i seggi di Camera e Senato tra le entità qualificate (vedi computeQualifiedElectionEntities)
   // e li sub-divide tra i membri di ogni coalizione in proporzione ai loro voti — la stessa logica usata
   // sia dal voto vero (resolveElection) sia dalla proiezione live (projectRealParliamentSeats).
+  var STABILICUM = { soglia: 42, camBonus: 70, senBonus: 35, camCap: 220, senCap: 113 };
+  function stabilicumBonusApply(qualified, weights, cam, sen) {
+    if (state.electoralSystem !== "stabilicum" || !qualified.length) return { cam: cam, sen: sen, winner: null };
+    var top = 0;
+    for (var i = 1; i < qualified.length; i++) if (qualified[i].votes > qualified[top].votes) top = i;
+    if (!(qualified[top].votes >= STABILICUM.soglia)) return { cam: cam, sen: sen, winner: null };
+    function give(base, bonus, cap, total) {
+      var mine = Math.max(base[top], Math.min(cap, base[top] + bonus));
+      var restW = weights.map(function (w, j) { return j === top ? 0 : w; });
+      var rest = hamiltonApportion(restW, total - mine);
+      rest[top] = mine; return rest;
+    }
+    qualified[top].stabilicumBonus = true;
+    return { cam: give(cam, STABILICUM.camBonus, STABILICUM.camCap, 400), sen: give(sen, STABILICUM.senBonus, STABILICUM.senCap, 200), winner: qualified[top] };
+  }
+  function electoralSystemShortLabel() {
+    var sys = state.electoralSystem;
+    if (sys === "stabilicum") return "Stabilicum: proporzionale con premio di maggioranza (70 deputati e 35 senatori in più a chi supera il 42%, fino a 220 e 113)";
+    if (sys === "maggioritario") return "maggioritario a collegi uninominali";
+    if (sys === "doppioturno") return "doppio turno di collegio";
+    return "proporzionale puro";
+  }
+  function stabilicumElectionNote(qualified) {
+    if (state.electoralSystem !== "stabilicum") return "";
+    var w = (qualified || []).filter(function (e) { return e.stabilicumBonus; })[0];
+    if (w) return " Si è votato con lo Stabilicum: " + (w.id === "player" ? state.player.name : w.label) + " supera il 42% e ottiene il premio di maggioranza (70 deputati e 35 senatori in più).";
+    return " Si è votato con lo Stabilicum: nessuno ha superato il 42%, quindi niente premio di maggioranza e seggi ripartiti in modo proporzionale.";
+  }
   function computeChamberSeatsById(qualified) {
     var p = state.player;
     var weights = applyElectoralSystemWeights(qualified.map(function (e) { return e.votes; }));
     var camSeats = hamiltonApportion(weights, 400);
     var senSeats = hamiltonApportion(weights, 200);
+    // Stabilicum (legge elettorale reale approvata nell'ottobre 2026): chi supera il 42% dei voti riceve
+    // 70 deputati e 35 senatori in più, fino a un tetto di 220 deputati e 113 senatori; gli altri seggi si
+    // ripartiscono in proporzione tra gli altri qualificati. Sotto il 42% resta il proporzionale puro.
+    var stab = stabilicumBonusApply(qualified, weights, camSeats, senSeats);
+    camSeats = stab.cam; senSeats = stab.sen;
 
     var seatsById = {};
     activeParties().forEach(function (party) { seatsById[party.id] = { camera: 0, senato: 0 }; });
@@ -33105,9 +33143,9 @@
     state.log.unshift({
       week: state.turn, title: "Elezioni Politiche — Legislatura " + state.legislature,
       choiceLabel: p.inParliament ? "Il partito entra in Parlamento" : "Il partito resta fuori dal Parlamento",
-      result: p.inParliament
+      result: (p.inParliament
         ? p.name + " conquista " + p.seatsCamera + " seggi alla Camera e " + p.seatsSenato + " al Senato." + presidentialNote
-        : p.name + " non raggiunge la soglia utile e resta fuori dal Parlamento in questa legislatura.",
+        : p.name + " non raggiunge la soglia utile e resta fuori dal Parlamento in questa legislatura.") + stabilicumElectionNote(qualified),
       headlines: [], type: "election"
     });
 
@@ -46337,11 +46375,12 @@
     var camTotal = camEntries.reduce(function (s, e) { return s + e.seats; }, 0);
     var senTotal = senEntries.reduce(function (s, e) { return s + e.seats; }, 0);
     var sogliaPartitoNote = state.electoralThresholdParty || 3, sogliaCoalizioneNote = state.electoralThresholdCoalition || 10;
+    var lawNote = " Legge elettorale in vigore: " + electoralSystemShortLabel() + ".";
     var note = isReal
       ? "L'emiciclo uscito davvero dalle urne, con i partiti (soglia " + sogliaPartitoNote + "%) e le coalizioni (soglia " + sogliaCoalizioneNote + "%) che hanno superato lo sbarramento: resta fisso per tutta la legislatura, a differenza del quadro sondaggi qui sotto."
       : "Nessuna elezione politica ancora registrata in questo salvataggio: l'emiciclo qui sotto è una proiezione sui sondaggi di oggi (stesse soglie del voto vero: partiti singoli sopra il " + sogliaPartitoNote + "%, coalizioni sopra il " + sogliaCoalizioneNote + "%), si aggiorna ogni settimana finché non si vota davvero — da quel momento in poi mostrerà la composizione reale e fissa uscita dalle urne.";
     return '<section aria-label="Composizione reale del Parlamento"><details class="log" open><summary>' + headerNote + '<span>▾</span></summary>' +
-      '<p class="ci-hint">' + note + '</p>' +
+      '<p class="ci-hint">' + note + lawNote + '</p>' +
       '<div class="chambers">' +
       '<div class="chamber"><div class="chamber-head"><span class="title">Camera dei Deputati</span><span class="chip">' + camTotal + ' seggi</span></div>' +
       '<div class="hemicycle-wrap">' + renderHemicycleSvg(camEntries) + '</div>' +
@@ -51360,6 +51399,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "27 dicembre 2026", m: "partito", t: "Si vota con lo Stabilicum", x: "Le prime elezioni politiche usano la legge elettorale reale: proporzionale, con 70 deputati e 35 senatori in più alla coalizione o lista che supera il 42% (fino a 220 e 113 seggi). Sotto il 42% nessun premio. Soglie al 3% e al 10%. Vale per le partite nuove e per i salvataggi che non hanno ancora votato." },
     { d: "27 dicembre 2026", m: "partito", t: "Il primo partito non lascia più il suo blocco", x: "Segnalato dall'autore: Fratelli d'Italia usciva dal centrodestra troppo spesso, circa una volta ogni cinque anni di gioco quando non esprimeva il premier, quasi quanto gli alleati minori. Ora il partito più forte di un blocco storico (centrodestra o campo largo) non lo lascia con l'evento casuale di rottura; tra gli altri, i partiti più grandi rompono la metà delle volte. Restano possibili le uscite con una causa precisa (rapporti trascurati con un alleato, linee rosse ignorate)." },
     { d: "27 dicembre 2026", m: "partito", t: "Parlamento: i provvedimenti della legislatura", x: "Richiesto dall'autore: in fondo alla scheda Parlamento c'è l'elenco dei provvedimenti votati in questa legislatura (leggi, mozioni, modifiche, referendum). Ogni voce si apre a tendina: chi l'ha proposta, se della maggioranza o dell'opposizione, se è passata, i favorevoli, i contrari e gli astenuti, e come ha votato ogni gruppo, con i franchi tiratori. Si può filtrare per proposte della maggioranza, approvate o respinte. Il voto gruppo per gruppo si registra da oggi: per i provvedimenti precedenti c'è solo l'esito." },
     { d: "27 dicembre 2026", m: "partito", t: "Niente prima pagina a schermo ogni settimana", x: "Richiesto dall'autore: la prima pagina del giornale non compare più sopra lo schermo quando vai avanti di settimana. Le edizioni restano tutte nella pagina Stampa, da leggere quando vuoi." },
