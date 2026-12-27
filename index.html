@@ -51354,6 +51354,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "27 dicembre 2026", m: "partito", t: "Prime pagine sull'Italia, non solo sul tuo partito", x: "Richiesto dall'autore: i giornali aprono sui fatti che contano per il Paese: il governo, la sfida tra le grandi coalizioni, il confronto tra il primo partito e la prima forza dell'altra area sul tema che preoccupa di più, l'economia. Le mosse del tuo partito arrivano in prima pagina in proporzione al suo peso: con un partito piccolo finiscono nelle pagine interne, da premier aprono i giornali." },
     { d: "27 dicembre 2026", m: "partito", t: "Regioni e Spagna come nella realtà", x: "Segnalato da un giocatore: una partita nuova parte dai presidenti di Regione e dalle coalizioni che governano davvero (da Fontana in Lombardia a Fico in Campania, Decaro in Puglia e Stefani in Veneto), con le giunte formate dai partiti della loro coalizione e le prossime regionali alle scadenze reali. Se guidi uno di quei partiti, quelle Regioni sono tue fin dall'inizio. In Spagna ora governa il centrodestra uscito dalle elezioni del 29 novembre, con Alberto Núñez Feijóo, e le prossime elezioni sono tra quattro anni." },
     { d: "27 dicembre 2026", m: "partito", t: "Voto in Aula: solo i numeri, e numeri veri", x: "Richiesto dall'autore: niente più tabellone a pallini, la scena del voto mostra solo Sì, No e Astenuti, con presenti, assenti e maggioranza richiesta. I numeri nascono dai seggi veri dei gruppi: non tutti i deputati sono in Aula, qualcuno si astiene o vota in dissenso dal proprio gruppo, e l'orientamento dei partiti tiene conto del governo, della situazione del paese sul tema, della fiducia nel governo e di quanto mancano le elezioni." },
     { d: "27 dicembre 2026", m: "partito", t: "Data corretta nella schermata iniziale", x: "Segnalato da un giocatore: la schermata iniziale diceva ancora «Siamo a novembre 2026». Ora dice dicembre 2026, con i sondaggi aggiornati al 14 dicembre come nel resto del gioco." },
@@ -72678,6 +72679,100 @@
   foreignNameFits = function (nationId, name) { if (nationId === "spagna" && name === "Alberto Núñez Feijóo") return true; return rgxOrigFits.apply(this, arguments); };
   var rgxOrigRender = render;
   render = function () { try { rgxSpain(); } catch (e) {} return rgxOrigRender.apply(this, arguments); };
+
+
+  // ---------- La stampa racconta l'Italia, non solo il tuo partito ----------
+  // Richiesto dall'autore: le prime pagine erano quasi sempre sul partito del giocatore (le scelte dei
+  // suoi dossier finivano in apertura anche con un partito al 2%). Ora un giornale apre sui fatti che
+  // contano per il Paese: il governo, le grandi coalizioni, i grandi partiti, l'economia. Le mosse del
+  // tuo partito arrivano in prima pagina in proporzione al suo peso reale (sondaggi, ruolo al governo).
+  function npxPlayerWeight() {
+    var p = state.player; if (!p) return 1;
+    if (state.cabinet && state.cabinet.premierId === "player") return 1;
+    var w = 0.25 + (p.sondaggi || 0) / 28;
+    if (p.parliamentRole === "governo") w += 0.15;
+    return clamp(w, 0.25, 1);
+  }
+  function npxBig() {
+    var p = state.player, rows = activeParties().map(function (pt) { return { id: pt.id, v: state.parties[pt.id] || 0 }; });
+    if (p) rows.push({ id: "player", v: p.sondaggi || 0 });
+    rows.sort(function (a, b) { return b.v - a.v; });
+    return rows;
+  }
+  function npxBlocs() {
+    var p = state.player, out = [], seen = {};
+    var ids = Object.keys(COALITIONS).concat((state.dynamicCoalitions || []).map(function (c) { return c.id; }));
+    ids.forEach(function (id) {
+      var c = coalitionById(id); if (!c || seen[id]) return; seen[id] = 1;
+      var mem = liveCoalitionMemberIds(c).filter(function (m) { return m !== "player" && (state.parties[m] || 0) > 0; });
+      var v = mem.reduce(function (s, m) { return s + (state.parties[m] || 0); }, 0);
+      if (p && p.allianceId === id) { v += p.sondaggi || 0; mem.push("player"); }
+      if (mem.length >= 2 && v >= 8) out.push({ id: id, label: c.label, v: v, mem: mem });
+    });
+    out.sort(function (a, b) { return b.v - a.v; });
+    return out;
+  }
+  function npxWorstMetric() {
+    try {
+      var w = null;
+      COUNTRY_PROFILE_METRICS.forEach(function (m) { var v = state.countryProfile[m.key]; if (typeof v === "number" && (!w || v < w.v)) w = { m: m, v: v }; });
+      return w;
+    } catch (e) { return null; }
+  }
+  var npxOrigFacts = edFacts;
+  edFacts = function (week) {
+    var F = npxOrigFacts.apply(this, arguments);
+    try {
+      if (!state.player) return F;
+      var blocs = npxBlocs();
+      if (blocs.length >= 2) {
+        var gap = blocs[0].v - blocs[1].v;
+        F.push({ kind: "npxCoal", id: "npxCoal|" + week, week: week, sez: "politica", imp: 2.4 + (gap < 3 ? 0.8 : 0), a: blocs[0], b: blocs[1], c: blocs[2] || null, gap: gap, parties: [] });
+      }
+      var big = npxBig(), gov = (state.govEntity && state.govEntity.memberIds) || [];
+      var lead = big[0], opp = big.filter(function (x) { return x.id !== lead.id && (gov.indexOf(lead.id) !== -1 || (lead.id === "player" && state.player.parliamentRole === "governo") ? gov.indexOf(x.id) === -1 && !(x.id === "player" && state.player.parliamentRole === "governo") : true); })[0];
+      var wm = npxWorstMetric();
+      if (lead && opp && wm) F.push({ kind: "npxDuel", id: "npxDuel|" + week, week: week, sez: "politica", imp: 2.3, a: lead.id, b: opp.id, va: lead.v, vb: opp.v, m: wm.m, mv: wm.v, parties: [lead.id, opp.id] });
+    } catch (e) { if (window.console) console.error(e); }
+    return F;
+  };
+  var npxOrigScore = edScore;
+  edScore = function (o, f) {
+    var s = npxOrigScore.apply(this, arguments);
+    try {
+      var ps = f.parties || [], mineOnly = f.mine === true || (ps.length && ps.every(function (x) { return x === "player"; }));
+      if (f.kind === "polls" || f.kind === "npxCoal" || f.kind === "npxDuel") mineOnly = false;
+      if (mineOnly) s *= npxPlayerWeight();
+      var big = npxBig().slice(0, 4).map(function (x) { return x.id; }), gov = (state.govEntity && state.govEntity.memberIds) || [];
+      if (ps.some(function (x) { return x !== "player" && (big.indexOf(x) !== -1 || gov.indexOf(x) !== -1); })) s += 0.6;
+      if (f.kind === "gov") s += 0.5;
+    } catch (e) {}
+    return s;
+  };
+  var npxOrigWrite = edWrite;
+  edWrite = function (o, f, r) {
+    if (f.kind !== "npxCoal" && f.kind !== "npxDuel") return npxOrigWrite.apply(this, arguments);
+    var a = { kicker: "Politica", title: "", sub: "", body: "", sez: f.sez, parties: f.parties || [] };
+    if (f.kind === "npxCoal") {
+      var A = f.a, B = f.b, gap = edNum(Math.abs(f.gap));
+      a.kicker = "Le coalizioni";
+      a.title = f.gap < 2 ? edPick(r, [A.label + " e " + B.label + " appaiate: la sfida è aperta", "Testa a testa tra le coalizioni: " + gap + " punti", "Coalizioni, il distacco si azzera"])
+        : f.gap > 10 ? edPick(r, [A.label + " in fuga: " + gap + " punti di vantaggio", B.label + " insegue a " + gap + " punti", "Il vantaggio di " + A.label + " si allarga"])
+        : edPick(r, [A.label + " avanti di " + gap + " punti su " + B.label, "Coalizioni, " + A.label + " resta davanti", B.label + " cerca la rimonta"]);
+      a.sub = A.label + " al " + edNum(A.v) + "%, " + B.label + " al " + edNum(B.v) + "%" + (f.c ? ", " + f.c.label + " al " + edNum(f.c.v) + "%" : "") + ".";
+      a.body = "Nella somma dei sondaggi " + A.label + " (" + A.mem.map(edPartyShort).join(", ") + ") raccoglie il " + edNum(A.v) + "%, " + B.label + " (" + B.mem.map(edPartyShort).join(", ") + ") il " + edNum(B.v) + "%. " +
+        (f.gap < 3 ? "Un margine che, con i collegi uninominali, può cambiare tutto." : "Un margine che pesa sui rapporti di forza dentro le alleanze e sulle prossime scelte dei leader.");
+      return a;
+    }
+    var la = edLeader(f.a), lb = edLeader(f.b), sa = edPartyShort(f.a), sb = edPartyShort(f.b), ml = f.m.label.toLowerCase();
+    a.kicker = "Il confronto";
+    a.title = edPick(r, [sa + " contro " + sb + ": scontro su " + ml, la + " e " + lb + ", duello su " + ml, "Su " + ml + " è battaglia tra " + sa + " e " + sb]);
+    a.sub = "Il primo partito (" + edNum(f.va) + "%) e la prima forza " + (f.b === "player" && state.player.parliamentRole !== "governo" || (state.govEntity && state.govEntity.memberIds.indexOf(f.b) === -1) ? "d'opposizione" : "dell'altra area") + " (" + edNum(f.vb) + "%) si sfidano sul tema che preoccupa di più gli italiani.";
+    a.body = "Con l'indicatore su " + ml + " a " + edNum(f.mv) + " su 10, il peggiore del Paese, il tema domina il dibattito. " + la + " (" + sa + ") difende la propria linea, " + lb + " (" + sb + ") attacca: «Servono risposte, non annunci». Sullo sfondo, gli equilibri tra i due schieramenti.";
+    a.quote = { who: lb + " (" + sb + ")", text: edPick(r, ["Gli italiani aspettano fatti, non slogan.", "Su questo tema ci giochiamo la credibilità del Paese.", "Noi una proposta l'abbiamo: la portiamo in Aula."]) };
+    a.tone = edStance(o, f.a);
+    return a;
+  };
 
 
   render();
