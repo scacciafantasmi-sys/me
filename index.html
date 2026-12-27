@@ -51354,6 +51354,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "27 dicembre 2026", m: "partito", t: "Voto in Aula: solo i numeri, e numeri veri", x: "Richiesto dall'autore: niente più tabellone a pallini, la scena del voto mostra solo Sì, No e Astenuti, con presenti, assenti e maggioranza richiesta. I numeri nascono dai seggi veri dei gruppi: non tutti i deputati sono in Aula, qualcuno si astiene o vota in dissenso dal proprio gruppo, e l'orientamento dei partiti tiene conto del governo, della situazione del paese sul tema, della fiducia nel governo e di quanto mancano le elezioni." },
     { d: "27 dicembre 2026", m: "partito", t: "Data corretta nella schermata iniziale", x: "Segnalato da un giocatore: la schermata iniziale diceva ancora «Siamo a novembre 2026». Ora dice dicembre 2026, con i sondaggi aggiornati al 14 dicembre come nel resto del gioco." },
     { d: "26 dicembre 2026", m: "partito", t: "Fuori da UE e NATO, davvero", x: "Segnalato da un giocatore: dopo l'uscita dall'Unione Europea o dalla NATO arrivavano ancora dossier, proposte di legge, riforme e accordi che le riguardavano. Ora spariscono in automatico finché l'Italia ne resta fuori: il dossier della settimana viene sostituito, e le opzioni e le scelte su Bruxelles, fondi europei o missioni NATO non compaiono più. Restano le strade per rientrare." },
     { d: "26 dicembre 2026", m: "partito", t: "Seggi veri a inizio partita", x: "Richiesto da un giocatore: una partita nuova parte dai seggi usciti dalle politiche del 25 settembre 2022, alla Camera e al Senato. Prima l'emiciclo era una proiezione sui sondaggi, e partiti oggi fuori dal Parlamento (come Potere al Popolo) avevano già dei seggi. Se prendi il comando di un partito esistente, parti con i suoi deputati e senatori veri." },
@@ -71988,7 +71989,7 @@
       if (e && c && c.rows && c.si === e.yes) {
         var gl = ftxGovIds(), lineYes = 0, govSeats = 0, split = [];
         c.rows.forEach(function (r) {
-          if (r.vote === "si") lineYes += r.seats;
+          if (r.vote === "si") lineYes += r.ys !== undefined ? r.ys : r.seats;
           var inGov = gl.indexOf(r.isPlayer ? "player" : r.id) !== -1;
           if (inGov) { govSeats += r.seats; if (r.vote !== "si") split.push({ id: r.id, short: r.short, seats: r.seats, vote: r.vote }); }
         });
@@ -72447,6 +72448,140 @@
   allMozioneTopics = exoTopicFilter(allMozioneTopics);
   allReferendumTopics = exoTopicFilter(allReferendumTopics);
   allAmendmentTopics = exoTopicFilter(allAmendmentTopics);
+
+
+  // ---------- Voto in Aula: solo i numeri, e numeri veri ----------
+  // Richiesto dall'autore: il tabellone a pallini non piace, e i numeri devono essere quelli che
+  // uscirebbero davvero in quel momento, con quei partiti, quel governo e quella situazione del paese.
+  // Prima ogni gruppo votava al completo (sempre 400 votanti, nessun assente) e in alcuni casi i numeri
+  // erano inventati (una quota di sì a caso). Ora:
+  //  - non tutti sono in Aula: ogni gruppo ha le sue assenze (missioni, malattie, chi diserta il voto),
+  //    più basse per la maggioranza sulle leggi del governo e per chi presenta la legge;
+  //  - dentro un gruppo qualche deputato può astenersi o votare in dissenso;
+  //  - l'orientamento dei gruppi tiene conto della situazione del paese sul tema (su un'emergenza vera
+  //    anche l'opposizione è più disposta a votare), della fiducia nel governo e di quanto mancano le
+  //    elezioni (a ridosso del voto l'opposizione si irrigidisce);
+  //  - quando un tabellino vero non c'è, i numeri si calcolano dai seggi dei gruppi, non a caso;
+  //  - la scena mostra solo Sì, No e Astenuti, con presenti e maggioranza richiesta.
+  function vrxH(s) { return lawHash(s); }
+  var vrxOrigStance = lawPartyStance;
+  lawPartyStance = function (pt, law) {
+    var s = vrxOrigStance.apply(this, arguments);
+    try {
+      if (!law || pt.id === law.proposerId) return s;
+      var gov = lawGovIds(), p = state.player;
+      var propGov = law.proposerId === "player" ? !!(p && p.parliamentRole === "governo") : gov.indexOf(law.proposerId) !== -1;
+      var ptGov = gov.indexOf(pt.id) !== -1;
+      var cp = state.countryProfile || {}, m = law.metric && cp[law.metric];
+      // emergenza sul tema: più disponibilità di tutti; tema che va già bene: meno urgenza
+      if (typeof m === "number") s += clamp((5 - m) * 0.05, -0.1, 0.2);
+      if (propGov && !ptGov) {
+        var cg = state.consensoGoverno !== undefined ? state.consensoGoverno : 45;
+        s += clamp((cg - 45) / 250, -0.1, 0.1);
+        var wl = (state.nextElectionTurn || 0) - state.turn;
+        if (wl > 0 && wl < 26) s -= 0.12;
+      }
+      // governo ampio (quattro o più partiti): le leggi del governo trovano meno muro contro muro
+      if (propGov && !ptGov && gov.length >= 4) s += 0.05;
+    } catch (e) {}
+    return s;
+  };
+  var vrxOrigCount = lawVoteCount;
+  lawVoteCount = function (law, playerVote) {
+    var c = vrxOrigCount.apply(this, arguments);
+    try {
+      if (!c || !c.rows) return c;
+      var gov = lawGovIds(), p = state.player, key = (law && law.title || "") + "|" + state.turn + "|";
+      var propGov = law && (law.proposerId === "player" ? !!(p && p.parliamentRole === "governo") : gov.indexOf(law.proposerId) !== -1);
+      var t = { si: 0, no: 0, astenuto: 0 }, pres = 0;
+      c.rows.forEach(function (r) {
+        var id = r.isPlayer ? "player" : r.id, inGov = r.isPlayer ? !!(p && p.parliamentRole === "governo") : gov.indexOf(id) !== -1;
+        var own = law && (id === law.proposerId);
+        var att = own ? 0.95 : inGov && propGov ? 0.93 : inGov ? 0.88 : 0.85;
+        att += (vrxH(key + id + "|a") - 0.5) * 0.08;
+        var here = Math.min(r.seats, Math.round(r.seats * clamp(att, 0.75, 0.99)));
+        // dissenso interno: pochi deputati, quasi sempre verso l'astensione
+        var dis = r.seats >= 8 ? Math.round(here * vrxH(key + id + "|d") * (r.vote === "astenuto" ? 0.04 : 0.03)) : 0;
+        var ys = 0, ns = 0, as = 0;
+        if (r.vote === "si") { ys = here - dis; as = dis; }
+        else if (r.vote === "no") { ns = here - dis; as = dis; }
+        else { as = here - dis; if (vrxH(key + id + "|w") < 0.5) ys = dis; else ns = dis; }
+        r.present = here; r.ys = ys; r.ns = ns; r.as = as;
+        t.si += ys; t.no += ns; t.astenuto += as; pres += here;
+      });
+      c.si = t.si; c.no = t.no; c.astenuti = t.astenuto; c.presenti = pres;
+      c.margin = (t.si - t.no) / Math.max(1, t.si + t.no);
+      c.estimate = clamp(Math.round(50 + c.margin * 160), 3, 97);
+    } catch (e) { if (window.console) console.error(e); }
+    return c;
+  };
+  // la linea dei gruppi per i franchi tiratori: conta i presenti, non tutti i seggi
+  function vrxLineYes(c) { var n = 0; (c.rows || []).forEach(function (r) { if (r.vote === "si") n += r.ys !== undefined ? r.ys : r.seats; }); return n; }
+  // numeri per la scena quando non c'è un tabellino vero
+  function vrxProposer(txt) {
+    var p = state.player; txt = String(txt || "");
+    if (!txt || /tuo partito|^tu\b/i.test(txt) || (p && (txt === p.name || txt === p.short))) return { id: "player", fam: p && p.family };
+    var hit = activeParties().filter(function (pt) { return txt.indexOf(pt.name) !== -1 || (pt.short && new RegExp("\\b" + pt.short.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(txt)); })[0];
+    if (hit) return { id: hit.id, fam: hit.familyId };
+    if (/governo|maggioranza/i.test(txt)) { var g = lawGovIds().filter(function (id) { return id !== "player"; })[0] || (p && p.parliamentRole === "governo" ? "player" : null); var gp = g && partyById(g); return { id: g, fam: gp ? gp.familyId : p && p.family }; }
+    return { id: null, fam: p && p.family };
+  }
+  function vrxPlayerVote(law) {
+    var p = state.player; if (!p || law.proposerId === "player") return "si";
+    var a = LEFT_RIGHT_POSITION[p.family], b = LEFT_RIGHT_POSITION[law.proposerFamily], d = (a === undefined || b === undefined) ? 2 : Math.abs(a - b);
+    var gov = lawGovIds(), propGov = gov.indexOf(law.proposerId) !== -1, ptGov = p.parliamentRole === "governo";
+    var s = 0.9 - 0.45 * d;
+    if (propGov && ptGov) s += 0.55; else if (propGov && !ptGov) s -= 0.25; else if (!propGov && ptGov) s -= 0.45;
+    return lawStanceVote(s);
+  }
+  function vrxSceneNumbers(e) {
+    var pr = vrxProposer(e.proposer), h = (state.policyHistory || []).filter(function (x) { return x.title === e.title; })[0];
+    var law = { title: e.title, proposerId: pr.id, proposerFamily: pr.fam, metric: h && h.metric, deals: {} };
+    var c = lawVoteCount(law, vrxPlayerVote(law)), yes = c.si, no = c.no;
+    // l'esito è un fatto: se i gruppi dicevano il contrario, il voto segreto ha spostato quanto serve
+    var shift = Math.round(4 + vrxH(e.title + "|s") * 12);
+    if (e.passed && yes <= no) { var k = Math.min(no, Math.ceil((no - yes) / 2) + shift); yes += k; no -= k; }
+    if (!e.passed && yes > no) { var k2 = Math.min(yes, Math.ceil((yes - no) / 2) + shift); yes -= k2; no += k2; }
+    return { yes: yes, no: no, abst: c.astenuti, line: vrxLineYes(c) };
+  }
+  var vrxOrigNums = axVoteNumbers;
+  axVoteNumbers = function (e) {
+    var r = vrxOrigNums.apply(this, arguments);
+    try {
+      if (e && e.type === "voto" && !r.realTot) {
+        var n = vrxSceneNumbers(e);
+        r.yes = n.yes; r.no = n.no; r.abst = n.abst; r.passed = !!e.passed;
+        r.ft = r.gov && /tuo partito|governo/i.test(e.proposer || "") ? Math.max(0, n.line - n.yes) : 0;
+        r.split = r.split || null;
+      }
+      if (e && e.type === "fiducia" && r.yes + r.no + r.abst >= 395) {
+        // anche sulla fiducia qualcuno manca, quasi sempre tra le opposizioni
+        var miss = Math.round(10 + vrxH("f|" + state.turn) * 22);
+        r.no = Math.max(0, r.no - miss);
+      }
+    } catch (err) { if (window.console) console.error(err); }
+    return r;
+  };
+  var vrxOrigScene = fxSceneHtml;
+  fxSceneHtml = function (e) {
+    var h = vrxOrigScene.apply(this, arguments);
+    try {
+      if (e && (e.type === "voto" || e.type === "fiducia")) {
+        var n = axVoteNumbers(e), pres = n.yes + n.no + n.abst, vot = n.yes + n.no, need = Math.floor(vot / 2) + 1;
+        h = h.replace(/<div class="ax-panel">[\s\S]*?<div class="ax-board">[\s\S]*?<\/div><\/div>/, "");
+        h = h.replace(/(<div class="fx-tally ax-tally">[\s\S]*?<\/div>)/, '$1<p class="vrx-pres">Presenti ' + pres + " · votanti " + vot + " · maggioranza richiesta " + need + " · assenti " + Math.max(0, 400 - pres) + "</p>");
+      }
+    } catch (err) { if (window.console) console.error(err); }
+    return h;
+  };
+  (function () {
+    try {
+      var st = document.createElement("style");
+      st.textContent = ".ax-tally{gap:.6rem;margin:1rem 0 .4rem}.ax-tally>span{flex:1;display:flex;flex-direction:column;align-items:center;padding:.7rem .4rem;border-radius:14px;background:color-mix(in srgb,currentColor 12%,transparent);font-size:.8rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}" +
+        ".ax-tally>span b{font-size:2.3rem;line-height:1.1;letter-spacing:0;font-variant-numeric:tabular-nums}.vrx-pres{text-align:center;font-size:.8rem;color:var(--text-dim);margin:.2rem 0 .5rem}";
+      document.head.appendChild(st);
+    } catch (e) {}
+  })();
 
 
   render();
