@@ -51354,6 +51354,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "27 dicembre 2026", m: "partito", t: "Parlamento: i provvedimenti della legislatura", x: "Richiesto dall'autore: in fondo alla scheda Parlamento c'è l'elenco dei provvedimenti votati in questa legislatura (leggi, mozioni, modifiche, referendum). Ogni voce si apre a tendina: chi l'ha proposta, se della maggioranza o dell'opposizione, se è passata, i favorevoli, i contrari e gli astenuti, e come ha votato ogni gruppo, con i franchi tiratori. Si può filtrare per proposte della maggioranza, approvate o respinte. Il voto gruppo per gruppo si registra da oggi: per i provvedimenti precedenti c'è solo l'esito." },
     { d: "27 dicembre 2026", m: "partito", t: "Niente prima pagina a schermo ogni settimana", x: "Richiesto dall'autore: la prima pagina del giornale non compare più sopra lo schermo quando vai avanti di settimana. Le edizioni restano tutte nella pagina Stampa, da leggere quando vuoi." },
     { d: "27 dicembre 2026", m: "partito", t: "Political: post e risposte nel merito", x: "Segnalato dall'autore: post e risposte erano frasi fatte e scollegate. Ora i partiti commentano solo fatti pubblici (leggi, crisi, cronaca, sondaggi, spread, coalizioni, i dati del Paese), non le pratiche interne del tuo partito. Chi risponde usa i numeri del post e ragiona da maggioranza o da opposizione, con la ricetta della propria area politica; i cittadini rispondono sul tema (la visita che non arriva, il mutuo, la bolletta) e non si ripetono; alle tue dichiarazioni si risponde su quello che hai scritto." },
     { d: "27 dicembre 2026", m: "partito", t: "Prime pagine sull'Italia, non solo sul tuo partito", x: "Richiesto dall'autore: i giornali aprono sui fatti che contano per il Paese: il governo, la sfida tra le grandi coalizioni, il confronto tra il primo partito e la prima forza dell'altra area sul tema che preoccupa di più, l'economia. Le mosse del tuo partito arrivano in prima pagina in proporzione al suo peso: con un partito piccolo finiscono nelle pagine interne, da premier aprono i giornali." },
@@ -73010,6 +73011,84 @@
   };
   var pqxOrigReply2 = plReplyTo;
   plReplyTo = function () { var r = pqxOrigReply2.apply(this, arguments); if (r) r.text = pqxFix(r.text); return r; };
+
+  // ---------- Parlamento: i provvedimenti della legislatura ----------
+  // Richiesto dall'autore: in fondo alla scheda Parlamento, l'elenco dei provvedimenti votati in questa
+  // legislatura, ognuno con un menu a tendina: chi l'ha proposto, se è passato e come ha votato ogni gruppo.
+  // Il voto per gruppi si registra dal momento dell'aggiornamento (i voti precedenti hanno solo l'esito).
+  var lgxLastVote = null;
+  var lgxOrigResolve = lawVoteResolve;
+  lawVoteResolve = function (law) {
+    var c = lgxOrigResolve.apply(this, arguments);
+    try {
+      if (c && c.rows) lgxLastVote = { turn: state.turn, title: law && law.title, proposerId: law && law.proposerId, si: c.si, no: c.no, ast: c.astenuti, passed: !!c.passed,
+        rows: c.rows.map(function (r) { return { id: r.id, s: r.short, c: r.color, seats: r.seats, v: r.vote, ys: r.ys, ns: r.ns, as: r.as, me: !!r.isPlayer }; }) };
+    } catch (e) {}
+    return c;
+  };
+  var lgxOrigRecord = recordPolicyOutcome;
+  recordPolicyOutcome = function (kind, title, passed, proposer) {
+    var r = lgxOrigRecord.apply(this, arguments);
+    try {
+      var e = state.policyHistory && state.policyHistory[0];
+      if (!e) return r;
+      var pid = null;
+      if (!proposer || /tuo partito/i.test(proposer)) pid = "player";
+      else activeParties().forEach(function (pt) { if (!pid && (pt.name === proposer || pt.short === proposer)) pid = pt.id; });
+      e.pid = pid;
+      e.govProp = pid ? (pid === "player" ? state.player.parliamentRole === "governo" : ((state.govEntity && state.govEntity.memberIds) || []).indexOf(pid) !== -1) : false;
+      var V = lgxLastVote;
+      if (V && V.turn === state.turn && !V.used && (!V.title || String(title).indexOf(String(V.title).split(" (")[0]) !== -1 || String(V.title).indexOf(String(title)) !== -1)) {
+        V.used = true; e.vote = { si: V.si, no: V.no, ast: V.ast, rows: V.rows };
+      } else {
+        var T = state.vttTallies && state.vttTallies.turn === state.turn ? state.vttTallies.list : null, t = T && T[T.length - 1];
+        if (t && t.passed === !!passed) e.vote = { si: t.yes, no: t.no, ast: t.abst, rows: null };
+      }
+    } catch (x) { if (window.console) console.error(x); }
+    return r;
+  };
+  var LGX_V = { si: ["Sì", "#16a34a"], no: ["No", "#dc2626"], astenuto: ["Astensione", "#9ca3af"] };
+  function lgxItemHtml(e) {
+    var date = ""; try { date = edDateLine(e.week); } catch (x) { date = "settimana " + e.week; }
+    var who = e.pid === "player" || /tuo partito/i.test(e.proposer || "") ? (state.player.short || state.player.name) + " (tu)" : e.proposer;
+    var badge = '<span class="chip ' + (e.passed ? "good" : "critical") + '" style="flex:none">' + (e.passed ? "Approvata" : "Respinta") + "</span>";
+    var head = '<summary style="cursor:pointer;display:flex;gap:.5rem;align-items:center;justify-content:space-between;padding:.55rem .2rem;list-style:none">' +
+      '<span style="min-width:0"><b>' + fxEsc(e.title) + '</b><br><span class="muted" style="font-size:.82em">' + fxEsc(e.kind) + " · " + fxEsc(who || "—") + (e.govProp ? " · proposta della maggioranza" : "") + " · " + fxEsc(date) + "</span></span>" + badge + "</summary>";
+    var body = '<div style="padding:.2rem .2rem .7rem">';
+    body += "<p style='margin:.2rem 0'><b>Proposta da:</b> " + fxEsc(who || "—") + (e.govProp ? " (maggioranza di governo)" : e.pid ? " (opposizione)" : "") + "<br><b>Esito:</b> " + (e.passed ? "approvata" : "respinta") + "</p>";
+    if (e.vote) {
+      body += '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.4rem 0"><span class="chip good">Favorevoli ' + e.vote.si + '</span><span class="chip critical">Contrari ' + e.vote.no + '</span><span class="chip neutral">Astenuti ' + e.vote.ast + "</span></div>";
+      if (e.vote.rows && e.vote.rows.length) {
+        body += '<table style="width:100%;border-collapse:collapse;font-size:.88em"><thead><tr style="text-align:left"><th style="padding:.25rem">Gruppo</th><th>Seggi</th><th>Voto del gruppo</th><th>Sì · No · Ast.</th></tr></thead><tbody>' +
+          e.vote.rows.map(function (r) {
+            var L = LGX_V[r.v] || ["—", "#888"], split = r.ys != null ? r.ys + " · " + r.ns + " · " + r.as : "";
+            return '<tr style="border-top:1px solid rgba(127,127,127,.2)"><td style="padding:.3rem .25rem"><span style="display:inline-block;width:.6em;height:.6em;border-radius:50%;background:' + fxEsc(r.c || "#888") + ';margin-right:.35em"></span>' + fxEsc(r.s) + (r.me ? " (tu)" : "") + "</td><td>" + r.seats + '</td><td><b style="color:' + L[1] + '">' + L[0] + "</b></td><td>" + split + "</td></tr>";
+          }).join("") + "</tbody></table>";
+        var sy = e.vote.rows.reduce(function (t, r) { return t + (r.ys != null ? r.ys : r.v === "si" ? r.seats : 0); }, 0), dv = e.vote.si - sy;
+        if (Math.abs(dv) >= 2) body += "<p class='muted' style='font-size:.82em;margin:.35rem 0 0'>Nel voto segreto " + Math.abs(dv) + " deputati hanno votato diversamente dalle indicazioni dei gruppi (franchi tiratori): i sì finali sono " + (dv > 0 ? "di più" : "di meno") + " della somma dei gruppi.</p>";
+      } else body += "<p class='muted' style='font-size:.85em;margin:.3rem 0'>Il voto gruppo per gruppo non è registrato per questo provvedimento.</p>";
+    } else body += "<p class='muted' style='font-size:.85em;margin:.3rem 0'>" + (/Referendum/i.test(e.kind) ? "Decisa dal voto popolare." : "Il dettaglio del voto non è registrato: provvedimento votato prima di questo aggiornamento.") + "</p>";
+    return '<details class="lgx-item" style="border-top:1px solid rgba(127,127,127,.25)">' + head + body + "</div></details>";
+  }
+  function renderLegislatureMeasures() {
+    if (!state.player || state.career) return "";
+    var leg = state.legislature || 1, L = (state.policyHistory || []).filter(function (e) { return (e.legislature || 1) === leg; });
+    var f = state.lgxFilter || "tutti";
+    var shown = L.filter(function (e) { return f === "tutti" || (f === "gov" ? e.govProp : f === "ok" ? e.passed : !e.passed); });
+    var nOk = L.filter(function (e) { return e.passed; }).length;
+    var opt = function (v, t) { return '<option value="' + v + '"' + (f === v ? " selected" : "") + ">" + t + "</option>"; };
+    return '<section class="panel lgx-panel"><h2>Provvedimenti della legislatura</h2>' +
+      '<p class="muted">Legislatura ' + leg + ": " + L.length + " provvedimenti votati, " + nOk + " approvati e " + (L.length - nOk) + " respinti. Tocca un provvedimento per vedere chi l'ha proposto e come ha votato ogni gruppo.</p>" +
+      '<label style="display:flex;gap:.5rem;align-items:center;margin:.4rem 0">Mostra <select id="lgx-filter">' + opt("tutti", "Tutti") + opt("gov", "Proposti dalla maggioranza") + opt("ok", "Approvati") + opt("ko", "Respinti") + "</select></label>" +
+      (shown.length ? shown.slice(0, 120).map(lgxItemHtml).join("") : '<p class="muted">Nessun provvedimento ancora votato in questa legislatura.</p>') + "</section>";
+  }
+  var lgxPage = PAGE_DEFS.filter(function (d) { return d.id === "parlamento"; })[0];
+  if (lgxPage) { var lgxOrigPageRender = lgxPage.render; lgxPage.render = function () { return lgxOrigPageRender.apply(this, arguments) + renderLegislatureMeasures(); }; }
+  document.addEventListener("change", function (ev) {
+    var t = ev.target; if (!t || t.id !== "lgx-filter") return;
+    state.lgxFilter = t.value; save(); render();
+  });
+
 
   render();
 })();
