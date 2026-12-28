@@ -51399,6 +51399,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "28 dicembre 2026", m: "partito", t: "Le leggi passano anche dal Senato", x: "Ogni legge approvata dalla Camera ora va al Senato, che vota con i suoi seggi: se la respinge, la legge non passa. In entrambe le Camere c'è sempre qualche assente, di più tra le opposizioni, e gli assenti possono cambiare l'esito. Dalla scheda Parlamento puoi depositare una legge sulle presenze: trattenute sull'indennità o anche la decadenza dal seggio." },
     { d: "28 dicembre 2026", m: "partito", t: "Voti in Aula e Quirinale: numeri giusti", x: "I numeri grandi dell'animazione del voto ora sono sempre quelli del resoconto della legge o della mozione. Chi sale al Quirinale da leader e Presidente del Consiglio non perde più il proprio partito: resta nei sondaggi, conta nella maggioranza di governo e Palazzo Chigi passa a chi guida ora il partito, senza crisi a ripetizione." },
     { d: "27 dicembre 2026", m: "partito", t: "Si vota con lo Stabilicum", x: "Le prime elezioni politiche usano la legge elettorale reale: proporzionale, con 70 deputati e 35 senatori in più alla coalizione o lista che supera il 42% (fino a 220 e 113 seggi). Sotto il 42% nessun premio. Soglie al 3% e al 10%. Vale per le partite nuove e per i salvataggi che non hanno ancora votato." },
     { d: "27 dicembre 2026", m: "partito", t: "Il primo partito non lascia più il suo blocco", x: "Segnalato dall'autore: Fratelli d'Italia usciva dal centrodestra troppo spesso, circa una volta ogni cinque anni di gioco quando non esprimeva il premier, quasi quanto gli alleati minori. Ora il partito più forte di un blocco storico (centrodestra o campo largo) non lo lascia con l'evento casuale di rottura; tra gli altri, i partiti più grandi rompono la metà delle volte. Restano possibili le uscite con una causa precisa (rapporti trascurati con un alleato, linee rosse ignorate)." },
@@ -73216,6 +73217,192 @@
         if (state.resultData) state.resultData.resultText = t + " A Palazzo Chigi ti succede " + ge.premierName + ": la maggioranza di governo resta la stessa.";
       }
     } catch (x) { if (window.console) console.error(x); }
+    return r;
+  };
+
+
+  // ---------- Le leggi passano anche dal Senato; assenze in Aula e regole sulle presenze ----------
+  // Suggerito da un giocatore: «la votazione delle leggi anche ordinarie non solo alla Camera, ma anche al
+  // Senato» e «la simulazione delle assenze dei parlamentari, e leggi che le regolino». Ora:
+  // - ogni legge approvata dalla Camera va al Senato, che vota con i propri seggi (stessa linea dei gruppi,
+  //   qualche voto in libertà): se il Senato la respinge, la legge non passa. Con il Senato delle Regioni
+  //   (riforma costituzionale) le leggi ordinarie restano alla sola Camera;
+  // - in entrambe le Camere una parte di deputati e senatori è assente: di più all'opposizione, di meno
+  //   nella maggioranza e nel tuo gruppo. Gli assenti non votano e possono cambiare l'esito;
+  // - dalla scheda Parlamento si può proporre una legge sulle presenze (trattenute sull'indennità, poi
+  //   anche la decadenza): se passa, le assenze calano in tutti i voti successivi.
+  var SNV_RULES = {
+    nessuna: { label: "Nessuna sanzione", desc: "Chi manca al voto non perde nulla.", k: 1 },
+    trattenute: { label: "Trattenute sull'indennità", desc: "Ogni assenza non giustificata costa una parte dell'indennità.", k: 0.6 },
+    decadenza: { label: "Trattenute e decadenza", desc: "Trattenute, e chi manca a più del 30% dei voti in un anno decade dal seggio.", k: 0.35 }
+  };
+  function snvRule() { return SNV_RULES[state.presenzeRegola] ? state.presenzeRegola : "nessuna"; }
+  function snvAbsRate(r) {
+    var gov = []; try { gov = lawGovIds(); } catch (e) {}
+    var base = r.isPlayer ? 0.035 : gov.indexOf(r.id) !== -1 ? 0.055 : 0.095;
+    return clamp(base * (0.5 + Math.random()) * SNV_RULES[snvRule()].k, 0, 0.25);
+  }
+  // toglie gli assenti di un gruppo dai voti che il gruppo avrebbe espresso
+  function snvSplit(r) {
+    var keep = typeof r.discipline === "number" ? r.discipline : 0.85, rest = 1 - keep, f = { si: 0, no: 0, astenuto: 0 };
+    var other = r.vote === "si" ? ["no", "astenuto"] : r.vote === "no" ? ["si", "astenuto"] : ["si", "no"];
+    f[r.vote] = keep; f[other[0]] = rest * 0.6; f[other[1]] = rest * 0.4;
+    return f;
+  }
+  function snvSenateSeats() {
+    var m = {}; try { m = presSeatMaps().sen || {}; } catch (e) {}
+    var p = state.player; if (p && p.inParliament && (p.seatsSenato || 0) > 0) m.player = p.seatsSenato;
+    return m;
+  }
+  function snvRecordStats(cam, camTot, sen, senTot) {
+    if (!state.presenzeStats) state.presenzeStats = [];
+    state.presenzeStats.unshift({ t: state.turn, c: camTot ? Math.round(cam / camTot * 1000) / 10 : 0, s: senTot ? Math.round(sen / senTot * 1000) / 10 : null });
+    if (state.presenzeStats.length > 20) state.presenzeStats.length = 20;
+  }
+  var snvLast = null;
+  var snvOrigResolve = lawVoteResolve;
+  lawVoteResolve = function (law, playerVote, bonus) {
+    var c = snvOrigResolve.apply(this, arguments);
+    try {
+      if (!c || !c.rows || state.regime) return c;
+      var before = { si: c.si, no: c.no };
+      // Camera: assenti
+      var camTot = c.si + c.no + c.astenuti, abs = 0;
+      c.rows.forEach(function (r) {
+        var a = Math.round(r.seats * snvAbsRate(r)), f = snvSplit(r);
+        r.assenti = a; abs += a;
+        c.si -= a * f.si; c.no -= a * f.no; c.astenuti -= a * f.astenuto;
+      });
+      c.si = Math.max(0, Math.round(c.si)); c.no = Math.max(0, Math.round(c.no)); c.astenuti = Math.max(0, camTot - abs - c.si - c.no);
+      c.assenti = abs;
+      var passedCam = c.si + camTot * (bonus || 0) > c.no;
+      c.passed = passedCam;
+      // Senato
+      var sen = null, senTot = 0, senAbs = 0;
+      if (!constitutionHas("senato_regioni")) {
+        var seats = snvSenateSeats(), t = { si: 0, no: 0, astenuto: 0 };
+        c.rows.forEach(function (r) {
+          var n = seats[r.isPlayer ? "player" : r.id] || 0; if (!n) return;
+          var a = Math.round(n * snvAbsRate(r)), f = snvSplit(r), m = n - a;
+          senTot += n; senAbs += a;
+          t.si += m * f.si; t.no += m * f.no; t.astenuto += m * f.astenuto;
+        });
+        if (senTot > 0) {
+          var sw = (senTot - senAbs) * rand(-0.025, 0.025);
+          var si = Math.max(0, Math.round(t.si + sw)), no = Math.max(0, Math.round(t.no - sw));
+          sen = { si: si, no: no, ast: Math.max(0, senTot - senAbs - si - no), ass: senAbs, tot: senTot, voted: passedCam };
+          sen.passed = si + senTot * (bonus || 0) > no;
+          if (passedCam) c.passed = sen.passed;
+        }
+      }
+      c.senato = sen;
+      c.failedAt = !passedCam ? "Camera" : sen && !sen.passed ? "Senato" : null;
+      snvRecordStats(abs, camTot, senAbs, senTot);
+      snvLast = { turn: state.turn, si: c.si, no: c.no, ast: c.astenuti, ass: abs, sen: sen, used: false };
+      // l'elenco dei provvedimenti della legislatura usa gli stessi numeri
+      if (lgxLastVote && lgxLastVote.turn === state.turn && lgxLastVote.si === before.si && lgxLastVote.no === before.no) {
+        lgxLastVote.si = c.si; lgxLastVote.no = c.no; lgxLastVote.ast = c.astenuti; lgxLastVote.passed = !!c.passed;
+      }
+    } catch (e) { if (window.console) console.error(e); }
+    return c;
+  };
+  function snvSenLine(sen, passedCam) {
+    if (!sen) return "";
+    if (!passedCam) return "La legge si ferma alla Camera: al Senato non arriva.";
+    return "Senato: " + sen.si + " sì, " + sen.no + " no, " + sen.ast + " astenuti, " + sen.ass + " assenti su " + sen.tot + " — " + (sen.passed ? "approvata in via definitiva." : "respinta: la legge non passa.");
+  }
+  var snvOrigTally = lawTallyHtml;
+  lawTallyHtml = function (c) {
+    var h = snvOrigTally.apply(this, arguments);
+    try {
+      if (c && typeof c.assenti === "number") {
+        h += '<p class="ci-hint" style="margin:0 0 .6rem">Camera: ' + c.assenti + " assenti." + (c.senato ? " " + fxEsc(snvSenLine(c.senato, c.failedAt !== "Camera")) : "") + "</p>";
+      }
+    } catch (e) {}
+    return h;
+  };
+  var snvOrigRecord = recordPolicyOutcome;
+  recordPolicyOutcome = function (kind, title, passed) {
+    var r = snvOrigRecord.apply(this, arguments);
+    try {
+      var e = state.policyHistory && state.policyHistory[0], L = snvLast;
+      if (e && e.vote && L && !L.used && L.turn === state.turn && e.vote.si === L.si && e.vote.no === L.no) {
+        L.used = true; e.vote.ass = L.ass; if (L.sen) e.vote.sen = L.sen;
+      }
+    } catch (x) {}
+    return r;
+  };
+  // la scena del voto racconta anche il Senato
+  var snvOrigScene = fxSceneHtml;
+  fxSceneHtml = function (e) {
+    var h = snvOrigScene.apply(this, arguments);
+    try {
+      if (e && e.type === "voto" && e.vote && e.vote.sen && e.vote.sen.voted) {
+        var sen = e.vote.sen, line = '<p class="ax-ft' + (sen.passed ? " ok" : "") + '">🏛️ ' + fxEsc(snvSenLine(sen, true)) + "</p>";
+        var i = h.indexOf('<div class="fx-stamp');
+        h = i !== -1 ? h.slice(0, i) + line + h.slice(i) : h + line;
+      }
+    } catch (x) {}
+    return h;
+  };
+  // ---- Leggi sulle presenze ----
+  var SNV_PROPOSALS = {
+    trattenute: { title: "Legge sulle presenze in Aula: trattenute sull'indennità", noun: "le presenze dei parlamentari in Aula" },
+    decadenza: { title: "Legge sulle presenze in Aula: trattenute e decadenza dal seggio", noun: "la decadenza dei parlamentari assenteisti" },
+    nessuna: { title: "Abolizione delle sanzioni per le assenze dei parlamentari", noun: "le sanzioni sulle assenze dei parlamentari" }
+  };
+  function snvProposeBlock() {
+    var p = state.player;
+    if (!p || !p.inParliament) return "Solo un partito con seggi in Parlamento può depositare una legge.";
+    if (state.mode && state.mode !== "party") return "Disponibile nella modalità partito.";
+    if (p.pendingLegge) return "Hai già una proposta di legge in attesa del voto.";
+    if (state.turn < (p.leggeCooldownTurn || 0)) return "Potrai depositare una nuova legge tra " + (p.leggeCooldownTurn - state.turn) + " settimane.";
+    if ((p.fondi || 0) < LEGGE_PROPOSAL_COST) return "Servono " + LEGGE_PROPOSAL_COST.toLocaleString("it-IT") + " € di fondi per depositare una legge.";
+    return null;
+  }
+  function snvPanelHtml() {
+    var p = state.player; if (!p || state.mode === "president" || state.mode === "career") return "";
+    var rule = snvRule(), st = state.presenzeStats || [];
+    var avg = function (k) { var v = st.map(function (x) { return x[k]; }).filter(function (x) { return typeof x === "number"; }); return v.length ? v.reduce(function (a, b) { return a + b; }, 0) / v.length : null; };
+    var ac = avg("c"), as = avg("s"), blk = snvProposeBlock(), pend = p.pendingLegge && p.pendingLegge.presenze;
+    var h = '<section class="panel"><h2>Presenze in Aula</h2><p class="muted">Regola in vigore: <strong>' + SNV_RULES[rule].label + "</strong>. " + SNV_RULES[rule].desc + "</p>";
+    h += '<p class="ci-hint">' + (ac === null ? "Ancora nessun voto su una legge registrato con le presenze." : "Assenti in media nelle ultime " + st.length + " votazioni sulle leggi: " + fmt1(ac) + "% alla Camera" + (as !== null ? ", " + fmt1(as) + "% al Senato" : "") + ".") +
+      (constitutionHas("senato_regioni") ? " Con il Senato delle Regioni le leggi ordinarie si votano solo alla Camera." : " Ogni legge approvata dalla Camera passa al Senato: se il Senato la respinge, non diventa legge.") + "</p>";
+    if (pend) h += '<p class="ci-hint">In attesa del voto: «' + fxEsc(p.pendingLegge.title) + "».</p>";
+    else {
+      h += '<div style="display:flex;flex-direction:column;gap:.4rem">' + Object.keys(SNV_PROPOSALS).filter(function (k) { return k !== rule; }).map(function (k) {
+        return '<button type="button" class="save-bar-btn" data-snv-propose="' + k + '"' + (blk ? " disabled" : "") + ">Deposita: " + fxEsc(SNV_PROPOSALS[k].title) + "</button>";
+      }).join("") + "</div>" + (blk ? '<p class="ci-hint">' + fxEsc(blk) + "</p>" : '<p class="ci-hint">Costa come una normale proposta di legge (' + LEGGE_PROPOSAL_COST.toLocaleString("it-IT") + " €) e passa da Camera e Senato.</p>");
+    }
+    return h + "</section>";
+  }
+  var snvPage = PAGE_DEFS.filter(function (d) { return d.id === "parlamento"; })[0];
+  if (snvPage) { var snvOrigPage = snvPage.render; snvPage.render = function () { var h = snvOrigPage.apply(this, arguments); try { h += snvPanelHtml(); } catch (e) {} return h; }; }
+  document.addEventListener("click", function (ev) {
+    var b = ev.target && ev.target.closest && ev.target.closest("[data-snv-propose]"); if (!b || b.disabled) return;
+    var k = b.getAttribute("data-snv-propose"), pr = SNV_PROPOSALS[k], blk = snvProposeBlock();
+    if (!pr || blk) { if (blk) showSaveStatus(blk, true); return; }
+    var res = proposeLegge({ title: pr.title, noun: pr.noun, metric: "corruzione", brief: "Proposta sulle presenze dei parlamentari: " + SNV_RULES[k].desc });
+    if (res && state.player.pendingLegge) { state.player.pendingLegge.presenze = k; showSaveStatus("Proposta depositata: «" + pr.title + "». Il voto arriva tra qualche settimana.", false); }
+    else showSaveStatus("Non è stato possibile depositare la proposta.", true);
+    save(); render();
+  });
+  var snvOrigLegge = resolveLeggeIfDue;
+  resolveLeggeIfDue = function () {
+    var p = state.player, topic = p && p.pendingLegge, k = topic && topic.presenze;
+    var r = snvOrigLegge.apply(this, arguments);
+    try {
+      if (k && p.pendingLegge !== topic) {
+        if (p.pendingLegge && p.pendingLegge.presidentReturned) p.pendingLegge.presenze = k; // rinviata dal Colle: il voto si ripete
+        else {
+          var h = (state.policyHistory || [])[0];
+          if (h && h.week === state.turn && h.title === topic.title && h.passed) {
+            state.presenzeRegola = k;
+            state.log.unshift({ week: state.turn, title: "Nuove regole sulle presenze in Aula", choiceLabel: SNV_RULES[k].label, result: "Approvata in via definitiva: " + SNV_RULES[k].desc + " Da ora le assenze nelle votazioni cambiano di conseguenza.", headlines: [], type: "mozione", cat: "Proposta di Legge" });
+          }
+        }
+      }
+    } catch (e) { if (window.console) console.error(e); }
     return r;
   };
 
