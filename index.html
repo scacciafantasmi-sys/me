@@ -51404,6 +51404,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "28 dicembre 2026", m: "partito", t: "Bussola politica nella scheda Partiti", x: "Sotto l'elenco dei partiti c'è una nuova tendina con il political compass: economia da sinistra a destra, e in verticale ordine e tradizione contro diritti e libertà. Ci sono tutti i partiti nella posizione di oggi e le scie del loro percorso. Il tuo partito si sposta con i temi delle scelte che fai: le scelte coerenti con la tua famiglia politica ti riportano alle origini, quelle contro la linea ti allontanano. Trovi anche la percentuale di coerenza e le ultime scelte che ti hanno spostato. Gli altri partiti derivano piano e si avvicinano agli alleati. Nei salvataggi già avviati il tuo percorso si ricostruisce dal diario." },
     { d: "28 dicembre 2026", m: "partito", t: "Nuovo Stato: un solo referendum", x: "Nato il nuovo Stato, il riquadro del referendum sull'indipendenza sparisce: prima si poteva rifare il referendum concordato con l'Italia, e vincerlo cancellava tutti gli altri partiti. Nelle partite già colpite i partiti locali tornano in Parlamento e nei sondaggi." },
     { d: "28 dicembre 2026", m: "partito", t: "Question time: parla solo chi siede in Aula", x: "Le domande al Governo nel question time le fanno solo i partiti di opposizione che hanno deputati. Prima potevano comparire anche partiti rimasti fuori dal Parlamento." },
     { d: "28 dicembre 2026", m: "partito", t: "Le leggi passano anche dal Senato", x: "Ogni legge approvata dalla Camera ora va al Senato, che vota con i suoi seggi: se la respinge, la legge non passa. In entrambe le Camere c'è sempre qualche assente, di più tra le opposizioni, e gli assenti possono cambiare l'esito. Dalla scheda Parlamento puoi depositare una legge sulle presenze: trattenute sull'indennità o anche la decadenza dal seggio." },
@@ -73463,6 +73464,138 @@
     return r;
   };
   nsRepairLocalParties();
+
+  // ---------- Bussola politica (political compass) nella scheda Partiti ----------
+  // Richiesto da un giocatore: sotto la classifica dei partiti, una tendina con il political compass e la
+  // posizione di tutti i partiti in quel momento, con le variazioni durante la partita. Asse orizzontale:
+  // economia (sinistra = Stato e redistribuzione, destra = mercato). Asse verticale: autorità (in alto
+  // ordine, tradizione, confini chiusi; in basso diritti civili e libertà individuali). Ogni partito parte
+  // dal punto della propria famiglia politica; il tuo si sposta con le scelte che fai (i temi che tocchi e la
+  // coerenza con la linea), quelli della CPU derivano piano, attratti dagli alleati di coalizione. Ogni 4
+  // settimane si salva una fotografia: le scie mostrano il percorso.
+  var CMP_ANCHOR = {
+    comunista: [-8, 1.5], comunismolusso: [-7, -3], sinistra: [-6, -2], gratuitista: [-6.5, -1], progressista: [-4, -4.5],
+    movimentista: [-2, -1.5], tecnoprogressista: [0.5, -4], europeista: [1.5, -3.5], regionalista: [1, 0.5], meridionalista: [-2.5, 1],
+    cattolico: [-0.5, 3.5], libertario: [6.5, -6.5], liberale: [5, -1], sovranista: [3.5, 5.5], monarchico: [3, 7], nazionalpopolare: [1, 7], fascista: [3, 9]
+  };
+  var CMP_AXIS_VEC = {
+    mercato: [0.35, 0], stato: [-0.35, 0], gratuita: [-0.3, 0], lavoro: [-0.25, 0], semplifica: [0.2, -0.05], innovazione: [0.05, -0.1],
+    sicurezza: [0, 0.3], stretta: [0.1, 0.3], autorita: [0, 0.4], tradizione: [0, 0.3], famiglia: [0, 0.2], sovranita: [0.05, 0.25],
+    accoglienza: [-0.05, -0.25], diritti: [0, -0.35], europa: [0, -0.15], ambiente: [-0.1, -0.1], casta: [0, -0.1], territorio: [0, -0.05]
+  };
+  function cmpHash(id){ var h = 0; for (var i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0; return h; }
+  function cmpState(){ if (!state.cmp) { state.cmp = { off: {}, hist: [], coh: { ok: 0, ko: 0, n: 0 }, moves: [], start: state.turn || 1 }; try { cmpReplay(); } catch (e) { if (window.console) console.error(e); } } return state.cmp; }
+  // Partite già avviate: il percorso del tuo partito si ricostruisce rileggendo dal diario le scelte fatte,
+  // in ordine; gli altri partiti partono dal loro punto di oggi (non c'è uno storico da cui ricavarlo).
+  function cmpReplay(){
+    var c = state.cmp, log = (state.log || []).filter(function (l) { return l && l.choiceLabel && typeof l.week === "number" && ["cronaca", "shock", "estero"].indexOf(l.type) === -1; }).slice().sort(function (a, b) { return a.week - b.week; });
+    if (!log.length || !state.player) return;
+    var now = state.turn, lastSnap = -99;
+    log.forEach(function (l) {
+      state.turn = l.week; if (l.week - lastSnap >= 4) { cmpSnapshot(); lastSnap = l.week; }
+      cmpOnChoice({ label: l.choiceLabel }); c.off.player = [c.off.player ? c.off.player[0] * 0.995 : 0, c.off.player ? c.off.player[1] * 0.995 : 0];
+    });
+    state.turn = now; c.start = log[0].week;
+  }
+  function cmpAnchor(id, fam){ var a = CMP_ANCHOR[fam] || [0, 0]; if (id === "player") return [a[0], a[1]]; var h = cmpHash(id); return [a[0] + ((h & 255) / 255 - 0.5) * 1.6, a[1] + (((h >> 8) & 255) / 255 - 0.5) * 1.6]; }
+  function cmpClamp(v){ return Math.max(-10, Math.min(10, v)); }
+  function cmpEntities(){
+    var p = state.player, out = [];
+    activeParties().forEach(function (pt) { out.push({ id: pt.id, name: pt.name, short: pt.short || pt.name, color: pt.color, fam: pt.familyId, value: state.parties[pt.id] || 0 }); });
+    if (p) out.push({ id: "player", name: p.name, short: p.short || p.name.split(" ").filter(function (w) { return w.length > 2 || /^[A-Z]/.test(w); }).map(function (w) { return w[0]; }).join("").toUpperCase(), color: p.color, fam: p.family, value: p.sondaggi || 0, isPlayer: true });
+    return out;
+  }
+  function cmpPos(e){ var c = cmpState(), a = cmpAnchor(e.id, e.fam), o = c.off[e.id] || [0, 0]; return [cmpClamp(a[0] + o[0]), cmpClamp(a[1] + o[1])]; }
+  function cmpSnapshot(){ var c = cmpState(), snap = {}; cmpEntities().forEach(function (e) { var q = cmpPos(e); snap[e.id] = [Math.round(q[0] * 10) / 10, Math.round(q[1] * 10) / 10]; });
+    c.hist.push([state.turn, snap]); if (c.hist.length > 160) c.hist = c.hist.filter(function (h, i) { return i % 2 === 0 || i >= c.hist.length - 20; }); }
+  function cmpTick(){
+    var c = cmpState(), ents = cmpEntities();
+    var coalOf = function (id) { if (COALITIONS.centrodestra.members.indexOf(id) !== -1) return "centrodestra"; if (COALITIONS.campolargo.members.indexOf(id) !== -1) return "campolargo"; var d = (state.dynamicCoalitions || []).filter(function (x) { return x.members.indexOf(id) !== -1; })[0]; return d ? d.id : null; };
+    var cent = {}; ents.forEach(function (e) { if (e.isPlayer) return; var k = coalOf(e.id); if (!k) return; var q = cmpPos(e); cent[k] = cent[k] || [0, 0, 0]; cent[k][0] += q[0]; cent[k][1] += q[1]; cent[k][2]++; });
+    ents.forEach(function (e) {
+      var o = c.off[e.id] || [0, 0];
+      if (e.isPlayer) { o = [o[0] * 0.985, o[1] * 0.985]; }
+      else {
+        o = [o[0] + (Math.random() - 0.5) * 0.24, o[1] + (Math.random() - 0.5) * 0.24];
+        var k = coalOf(e.id); if (k && cent[k] && cent[k][2] > 1) { var q = cmpPos(e); o[0] += (cent[k][0] / cent[k][2] - q[0]) * 0.012; o[1] += (cent[k][1] / cent[k][2] - q[1]) * 0.012; }
+        o = [o[0] * 0.96, o[1] * 0.96];
+        var lim = 2.5; o = [Math.max(-lim, Math.min(lim, o[0])), Math.max(-lim, Math.min(lim, o[1]))];
+      }
+      c.off[e.id] = o;
+    });
+    if (!c.hist.length || state.turn - c.hist[c.hist.length - 1][0] >= 4) cmpSnapshot();
+  }
+  function cmpOnChoice(choice){
+    if (!choice || !choice.label || !state.player) return;
+    var c = cmpState(), txt = String(choice.label).replace(/sostenibilit\w* (dei|del) (conti|debito|bilanci)|mercato rionale|fallimento di mercato|mercato unico|intervento pubblico/gi, ""), d = [0, 0], hits = [];
+    Object.keys(CMP_AXIS_VEC).forEach(function (ax) { if (LINE_AXES[ax] && LINE_AXES[ax].test(txt)) { d[0] += CMP_AXIS_VEC[ax][0]; d[1] += CMP_AXIS_VEC[ax][1]; hits.push(ax); } });
+    var coh = 0; try { coh = choiceLineCoherence(choice); } catch (e) {}
+    var o = c.off.player || [0, 0];
+    if (coh > 0) { c.coh.ok++; o = [o[0] * 0.9, o[1] * 0.9]; d = [d[0] * 0.5, d[1] * 0.5]; }
+    else if (coh < 0) { c.coh.ko++; d = [d[0] * 1.4, d[1] * 1.4]; }
+    else c.coh.n++;
+    if (!hits.length && coh <= 0) { c.off.player = o; return; }
+    o = [Math.max(-4, Math.min(4, o[0] + d[0])), Math.max(-4, Math.min(4, o[1] + d[1]))];
+    c.off.player = o;
+    if (Math.abs(d[0]) + Math.abs(d[1]) >= 0.1) { c.moves.unshift({ t: state.turn, label: String(txt).slice(0, 90), dx: Math.round(d[0] * 100) / 100, dy: Math.round(d[1] * 100) / 100, coh: coh }); if (c.moves.length > 8) c.moves.length = 8; }
+  }
+  var cmpOrigApplyChoice = applyChoice;
+  applyChoice = function (dossier, choice) {
+    var r = cmpOrigApplyChoice.apply(this, arguments);
+    try { cmpOnChoice(choice); } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var cmpOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await cmpOrigCore.apply(this, arguments);
+    try { if (state.player && state.phase !== "setup") cmpTick(); } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  function cmpDesc(q){
+    var ex = Math.abs(q[0]) < 1 ? "centro" : (q[0] < 0 ? "sinistra " : "destra ") + (Math.abs(q[0]) < 4 ? "moderata" : Math.abs(q[0]) < 7 ? "netta" : "radicale");
+    var au = Math.abs(q[1]) < 1 ? "equilibrio tra ordine e libertà" : (q[1] > 0 ? "autoritario " : "libertario ") + (Math.abs(q[1]) < 4 ? "moderato" : "marcato");
+    return ex + " · " + au;
+  }
+  function renderPoliticalCompass(){
+    if (!state.player) return "";
+    var c = cmpState(); if (!c.hist.length) cmpSnapshot();
+    var ents = cmpEntities().sort(function (a, b) { return b.value - a.value; });
+    var S = 400, m = 20, sc = (S - 2 * m) / 20, X = function (v) { return (m + (v + 10) * sc).toFixed(1); }, Y = function (v) { return (m + (10 - v) * sc).toFixed(1); };
+    var svg = '<svg viewBox="0 0 ' + S + ' ' + S + '" style="width:100%;max-width:520px;display:block;margin:.4rem auto;font-family:inherit" role="img" aria-label="Bussola politica dei partiti">';
+    svg += '<rect x="' + m + '" y="' + m + '" width="' + (S / 2 - m) + '" height="' + (S / 2 - m) + '" fill="#e0525e" opacity=".22"/><rect x="' + S / 2 + '" y="' + m + '" width="' + (S / 2 - m) + '" height="' + (S / 2 - m) + '" fill="#4f7fd9" opacity=".22"/>' +
+      '<rect x="' + m + '" y="' + S / 2 + '" width="' + (S / 2 - m) + '" height="' + (S / 2 - m) + '" fill="#4fbf72" opacity=".22"/><rect x="' + S / 2 + '" y="' + S / 2 + '" width="' + (S / 2 - m) + '" height="' + (S / 2 - m) + '" fill="#d9c04f" opacity=".22"/>';
+    for (var g = -10; g <= 10; g += 2) svg += '<line x1="' + X(g) + '" y1="' + m + '" x2="' + X(g) + '" y2="' + (S - m) + '" stroke="currentColor" opacity=".08"/><line x1="' + m + '" y1="' + Y(g) + '" x2="' + (S - m) + '" y2="' + Y(g) + '" stroke="currentColor" opacity=".08"/>';
+    svg += '<line x1="' + m + '" y1="' + S / 2 + '" x2="' + (S - m) + '" y2="' + S / 2 + '" stroke="currentColor" opacity=".5"/><line x1="' + S / 2 + '" y1="' + m + '" x2="' + S / 2 + '" y2="' + (S - m) + '" stroke="currentColor" opacity=".5"/>';
+    svg += '<text x="' + S / 2 + '" y="14" text-anchor="middle" font-size="11" fill="currentColor" opacity=".7">AUTORITARIO</text><text x="' + S / 2 + '" y="' + (S - 4) + '" text-anchor="middle" font-size="11" fill="currentColor" opacity=".7">LIBERTARIO</text>' +
+      '<text x="4" y="' + (S / 2 - 6) + '" font-size="11" fill="currentColor" opacity=".7">SINISTRA</text><text x="' + (S - 4) + '" y="' + (S / 2 - 6) + '" text-anchor="end" font-size="11" fill="currentColor" opacity=".7">DESTRA</text>';
+    ents.forEach(function (e) {
+      var pts = c.hist.map(function (h) { return h[1][e.id]; }).filter(Boolean); pts.push(cmpPos(e));
+      if (pts.length > 1) svg += '<polyline points="' + pts.map(function (q) { return X(q[0]) + ',' + Y(q[1]); }).join(' ') + '" fill="none" stroke="' + e.color + '" stroke-width="' + (e.isPlayer ? 2.5 : 1.2) + '" opacity="' + (e.isPlayer ? 0.8 : 0.4) + '" stroke-linejoin="round"/>';
+    });
+    ents.slice().reverse().forEach(function (e) {
+      var q = cmpPos(e), r = Math.max(4, Math.min(13, 3 + Math.sqrt(Math.max(0, e.value)) * 2.2));
+      svg += '<g><title>' + e.name + ' — ' + cmpDesc(q) + '</title><circle cx="' + X(q[0]) + '" cy="' + Y(q[1]) + '" r="' + r.toFixed(1) + '" fill="' + e.color + '" stroke="' + (e.isPlayer ? 'currentColor' : '#fff') + '" stroke-width="' + (e.isPlayer ? 2.5 : 1) + '"/>' +
+        '<text x="' + X(q[0]) + '" y="' + (+Y(q[1]) - r - 3).toFixed(1) + '" text-anchor="middle" font-size="' + (e.isPlayer ? 12 : 10) + '" font-weight="700" fill="currentColor">' + e.short + '</text></g>';
+    });
+    svg += '</svg>';
+    var first = c.hist[0];
+    var rows = ents.map(function (e) {
+      var q = cmpPos(e), f = first && first[1][e.id], mv = "";
+      if (f) { var dx = q[0] - f[0], dy = q[1] - f[1]; if (Math.abs(dx) + Math.abs(dy) >= 0.3) mv = (Math.abs(dx) >= 0.2 ? (dx < 0 ? "← più a sinistra " : "→ più a destra ") + fmt1(Math.abs(dx)) : "") + (Math.abs(dx) >= 0.2 && Math.abs(dy) >= 0.2 ? " · " : "") + (Math.abs(dy) >= 0.2 ? (dy > 0 ? "↑ più autoritario " : "↓ più libertario ") + fmt1(Math.abs(dy)) : ""); else mv = "stabile"; }
+      return '<div class="party-row' + (e.isPlayer ? ' player-row' : '') + '" style="padding:.35rem .5rem"><span style="display:inline-block;width:.8rem;height:.8rem;border-radius:50%;background:' + e.color + ';margin-right:.5rem;flex:none"></span><div class="party-row-body"><div class="party-row-head"><strong>' + e.name + '</strong><span class="value">' + fmt1(q[0]) + ' / ' + fmt1(q[1]) + '</span></div><div class="party-row-sub">' + cmpDesc(q) + (mv ? ' — dalla settimana ' + first[0] + ': ' + mv : '') + '</div></div></div>';
+    }).join("");
+    var pq = cmpPos({ id: "player", fam: state.player.family }), anc = cmpAnchor("player", state.player.family), dist = Math.hypot(pq[0] - anc[0], pq[1] - anc[1]);
+    var tot = c.coh.ok + c.coh.ko, pct = tot ? Math.round(c.coh.ok / tot * 100) : null;
+    var me = '<div class="card" style="margin:.6rem 0;padding:.7rem .9rem"><strong>Il tuo partito sulla bussola</strong><br>' + cmpDesc(pq) +
+      '<br>Coerenza con la linea: ' + (tot ? c.coh.ok + ' scelte coerenti, ' + c.coh.ko + ' contro la linea (' + pct + '%)' : 'ancora nessuna scelta schierata') +
+      '<br>Distanza dal punto di partenza della tua famiglia politica: ' + fmt1(dist) + (dist < 1 ? ' — linea fedele alle origini' : dist < 2.5 ? ' — qualche scostamento' : ' — il partito si è spostato parecchio') +
+      (c.moves.length ? '<br><span class="ci-hint">Ultime scelte che ti hanno spostato:</span><ul style="margin:.3rem 0 0 1rem;padding:0">' + c.moves.slice(0, 5).map(function (mv) { return '<li>Sett. ' + mv.t + ': «' + mv.label + '» ' + (mv.dx ? (mv.dx < 0 ? '← ' : '→ ') : '') + (mv.dy ? (mv.dy > 0 ? '↑' : '↓') : '') + (mv.coh > 0 ? ' (coerente)' : mv.coh < 0 ? ' (contro la linea)' : '') + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+    return '<section aria-label="Bussola politica"><details class="log"><summary>Bussola politica: dove stanno i partiti<span>▾</span></summary>' +
+      '<p class="ci-hint">Orizzontale: economia (sinistra = Stato e redistribuzione, destra = mercato). Verticale: in alto ordine, tradizione e confini; in basso diritti civili e libertà. Le scie mostrano il percorso di ogni partito dalla settimana ' + (first ? first[0] : state.turn) + ' (una fotografia ogni 4 settimane). Il tuo partito si sposta con i temi delle scelte che fai: quelle coerenti con la tua famiglia politica ti riportano verso le origini, quelle contro la linea ti allontanano. Gli altri partiti derivano piano e si avvicinano agli alleati di coalizione.</p>' +
+      svg + me + '<div class="party-directory">' + rows + '</div></details></section>';
+  }
+  var cmpOrigDirectory = renderPartyDirectory;
+  renderPartyDirectory = function () { var h = cmpOrigDirectory.apply(this, arguments); try { h += renderPoliticalCompass(); } catch (e) { if (window.console) console.error(e); } return h; };
 
   render();
 })();
