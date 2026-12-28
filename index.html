@@ -47205,10 +47205,12 @@
   var INDEP_AUTONOMIST_PARTIES = ["lega", "svp"];
   function indepProjectAllowed() {
     var p = state.player;
-    return !!(p && !state.regime && (p.family === "regionalista" || INDEP_AUTONOMIST_PARTIES.indexOf(p.takeoverPartyId) !== -1));
+    return !!(p && !state.regime && !state.nsCountry && !(state.indep && state.indep.done) && (p.family === "regionalista" || INDEP_AUTONOMIST_PARTIES.indexOf(p.takeoverPartyId) !== -1));
   }
   function indepEligible() {
     var p = state.player;
+    // a Stato già nato il progetto è compiuto: niente più referendum (segnalato da un giocatore)
+    if (state.nsCountry || (state.indep && state.indep.done)) return false;
     return !!(indepProjectAllowed() && p.homeRegions && p.homeRegions.length);
   }
   var indepRegionDraft = [];
@@ -51402,6 +51404,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "28 dicembre 2026", m: "partito", t: "Nuovo Stato: un solo referendum", x: "Nato il nuovo Stato, il riquadro del referendum sull'indipendenza sparisce: prima si poteva rifare il referendum concordato con l'Italia, e vincerlo cancellava tutti gli altri partiti. Nelle partite già colpite i partiti locali tornano in Parlamento e nei sondaggi." },
     { d: "28 dicembre 2026", m: "partito", t: "Question time: parla solo chi siede in Aula", x: "Le domande al Governo nel question time le fanno solo i partiti di opposizione che hanno deputati. Prima potevano comparire anche partiti rimasti fuori dal Parlamento." },
     { d: "28 dicembre 2026", m: "partito", t: "Le leggi passano anche dal Senato", x: "Ogni legge approvata dalla Camera ora va al Senato, che vota con i suoi seggi: se la respinge, la legge non passa. In entrambe le Camere c'è sempre qualche assente, di più tra le opposizioni, e gli assenti possono cambiare l'esito. Dalla scheda Parlamento puoi depositare una legge sulle presenze: trattenute sull'indennità o anche la decadenza dal seggio." },
     { d: "28 dicembre 2026", m: "partito", t: "Voti in Aula e Quirinale: numeri giusti", x: "I numeri grandi dell'animazione del voto ora sono sempre quelli del resoconto della legge o della mozione. Chi sale al Quirinale da leader e Presidente del Consiglio non perde più il proprio partito: resta nei sondaggi, conta nella maggioranza di governo e Palazzo Chigi passa a chi guida ora il partito, senza crisi a ripetizione." },
@@ -73409,6 +73412,57 @@
     } catch (e) { if (window.console) console.error(e); }
     return r;
   };
+
+
+  // ---------- Nuovo Stato: niente secondo referendum, e i partiti locali tornano ----------
+  // Segnalato da un giocatore: dopo l'indipendenza con il referendum unilaterale il gioco offriva ancora
+  // il referendum concordato con l'Italia. Vinto anche quello, lo Stato veniva fondato una seconda volta:
+  // i partiti locali nati alla prima fondazione venivano sciolti e quelli nuovi (stessi identificativi)
+  // risultavano sciolti anch'essi. Restava solo il partito del giocatore, con tutto il Parlamento e
+  // sondaggi che non arrivavano al 100%. Ora a Stato nato il riquadro del referendum sparisce, e nei
+  // salvataggi già colpiti i partiti locali vengono ripristinati.
+  function nsRepairLocalParties() {
+    try {
+      if (!state || !state.nsCountry || !state.newState) return;
+      var dyn = state.dynamicParties || [], seen = {}, uniq = [];
+      dyn.forEach(function (d) { if (!d || seen[d.id]) return; seen[d.id] = 1; uniq.push(d); });
+      if (uniq.length !== dyn.length) state.dynamicParties = uniq;
+      var locals = uniq.filter(function (d) { return d.nsLocal; });
+      if (!locals.length) return;
+      var dis = state.dissolvedPartyIds || [];
+      var alive = locals.filter(function (d) { return dis.indexOf(d.id) === -1; });
+      if (alive.length) return; // almeno un partito locale c'è: niente da riparare
+      state.dissolvedPartyIds = dis.filter(function (id) { return !locals.some(function (d) { return d.id === id; }); });
+      if (state.indep) state.indep.referendum = null;
+      // sondaggi: i partiti locali si dividono quello che manca al 100%
+      var p = state.player, mine = p ? p.sondaggi || 0 : 0;
+      var rest = Math.max(0, 100 - mine - (state.indecisi || 0));
+      var tot = locals.reduce(function (t, d) { return t + (state.parties[d.id] || 0); }, 0);
+      locals.forEach(function (d) {
+        var v = tot > 0 ? (state.parties[d.id] || 0) * rest / tot : rest / locals.length;
+        state.parties[d.id] = Math.round(v * 10) / 10;
+        if (!state.partyBaselines) state.partyBaselines = {};
+        state.partyBaselines[d.id] = state.parties[d.id];
+        if (!state.partyRelations) state.partyRelations = {};
+        if (state.partyRelations[d.id] === undefined) { try { state.partyRelations[d.id] = partyRelationRestPoint(p, d); } catch (e) { state.partyRelations[d.id] = 40; } }
+      });
+      // il Parlamento torna proporzionale ai sondaggi fino alle prossime elezioni
+      if (p) {
+        p.seatsCamera = Math.min(400, Math.round(400 * mine / 100 * 1.25));
+        p.seatsSenato = Math.min(200, Math.round(200 * mine / 100 * 1.25));
+        if (state.govEntity && state.govEntity.id === "player") state.govEntity.minority = p.seatsCamera < 201;
+      }
+      state.parliamentSeats = null;
+      state.log.unshift({ week: state.turn, title: "Tornano i partiti di " + state.newState.name, choiceLabel: "Correzione", result: "Nel Parlamento di " + state.newState.name + " tornano i partiti locali: " + locals.map(function (d) { return d.name; }).join(", ") + ".", headlines: [], type: "istituzioni", cat: "Indipendenza" });
+    } catch (e) { if (window.console) console.error(e); }
+  }
+  var nsrOrigNormalize = normalizeLoadedState;
+  normalizeLoadedState = function () {
+    var r = nsrOrigNormalize.apply(this, arguments);
+    var keep = state; try { state = r; nsRepairLocalParties(); } finally { state = keep; }
+    return r;
+  };
+  nsRepairLocalParties();
 
   render();
 })();
