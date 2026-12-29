@@ -51415,6 +51415,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "29 dicembre 2026", m: "partito", t: "Il partito del premier ha i suoi ministeri", x: "Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». I dicasteri si dividevano solo in base ai seggi, e la richiesta di un alleato poteva portarsi via anche l'unico rimasto. Ora il partito di chi guida il governo ha almeno 3 ministeri, e un alleato non può chiederti un ministero se te ne resterebbero meno di 2. Nelle partite in corso, se guidi il governo senza ministeri, gli alleati te ne cedono 2 con un rimpasto e scegli tu chi metterci." },
     { d: "29 dicembre 2026", m: "partito", t: "Pacchetto loghi", x: "Richiesto dall'autore: all'inizio della partita, sotto il logo del tuo partito, e nella scheda Partiti c'è il «Pacchetto loghi». Un pulsante scarica i loghi ufficiali e li mette a tutti i partiti e alle organizzazioni (Unione Europea, sindacati, Confindustria…). Puoi anche caricare i tuoi: scegli più immagini insieme chiamate con la sigla (fdi.png, cgil.png, ue.png…) o un pacchetto .json, ed esportare i tuoi loghi per passarli ad altri giocatori. I loghi compaiono anche nei sondaggi e negli Attori Sociali e Istituzionali." },
     { d: "29 dicembre 2026", m: "partito", t: "L'ingresso in coalizione lo vota il congresso", x: "Richiesto dall'autore: chiedere di entrare in una coalizione già esistente non dà più una risposta immediata. Le condizioni che proponi al tavolo vanno al congresso della coalizione: i delegati di ogni partito membro, in proporzione ai sondaggi, votano, e l'esito arriva dopo 3 settimane con il voto partito per partito. Il rapporto che hai con ciascun alleato sposta i suoi delegati." },
     { d: "28 dicembre 2026", m: "partito", t: "Contributi sociali nel taglio del cuneo fiscale", x: "Nella Politica Fiscale c'è un nuovo gruppo, «Contributi sociali (cuneo fiscale)»: si possono abbassare o alzare i contributi INPS a carico dell'azienda (oggi circa il 30% del lordo) e quelli a carico del lavoratore (circa 9,2%). Sono la voce più grossa delle entrate, circa il 13% del PIL, e ora nel grafico «Da dove arrivano i soldi» seguono le aliquote che fissi. Tagliare quelli dell'azienda aiuta l'occupazione e le imprese, tagliare quelli del lavoratore alza i salari; in entrambi i casi lo Stato incassa meno e il welfare ne risente." },
@@ -73911,6 +73912,69 @@
       ".lp-act{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}.lp-orgrow{display:inline-flex;align-items:center;gap:5px}.lp-org{border-radius:4px;object-fit:contain;background:#fff}";
     document.head.appendChild(css);
   })();
+
+  // ---------- Il partito del premier non resta senza ministeri ----------
+  // Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». La ripartizione era
+  // proporzionale ai soli seggi: un premier con il 15% dei seggi della maggioranza riceveva un solo
+  // dicastero, e la richiesta di un alleato poteva portarsi via anche quello. Ora il partito di chi guida
+  // il governo ha almeno 3 ministeri (presi agli alleati che ne hanno di più), un alleato non può più
+  // chiedere un ministero se al tuo partito ne resterebbero meno di 2, e nelle partite già in corso un
+  // premier rimasto a zero ottiene un piccolo rimpasto con 2 dicasteri da assegnare.
+  var CAB_PREMIER_MIN = 3;
+  function cabGive(alloc, toId, need) {
+    var moved = [];
+    while ((alloc.ministries[toId] || []).length < need) {
+      var donors = Object.keys(alloc.ministries).filter(function (id) { return id !== toId && alloc.ministries[id].length > 1; })
+        .sort(function (a, b) { return alloc.ministries[b].length - alloc.ministries[a].length; });
+      if (!donors.length) break;
+      var list = alloc.ministries[donors[0]];
+      // si cede l'ultimo dicastero della lista: il primo (di solito quello del leader) resta all'alleato
+      var m = list.pop();
+      if (!alloc.ministries[toId]) alloc.ministries[toId] = [];
+      alloc.ministries[toId].push(m); moved.push({ m: m, from: donors[0] });
+    }
+    return moved;
+  }
+  var cabOrigAlloc = computeCabinetAllocation;
+  computeCabinetAllocation = function () {
+    var a = cabOrigAlloc.apply(this, arguments);
+    try { if (a && a.premierId && Object.keys(a.ministries).length > 1) cabGive(a, a.premierId, CAB_PREMIER_MIN); } catch (e) { if (window.console) console.error(e); }
+    return a;
+  };
+  var cabOrigDemand = maybeAddCoalitionMinistryDemand;
+  maybeAddCoalitionMinistryDemand = function (pcf) {
+    var r = cabOrigDemand.apply(this, arguments);
+    if (pcf && pcf.demand && pcf.remainingMinistries.length <= 2) pcf.demand = null;
+    return r;
+  };
+  function cabRepair() {
+    var s = state, p = s && s.player, cab = s && s.cabinet;
+    // una formazione rimasta aperta ma vuota (tutti i dicasteri ceduti) bloccava altre funzioni del premier
+    var pf = s && s.pendingCabinetFormation;
+    if (pf && !(pf.remainingMinistries || []).length && !pf.demand && !pf.preference) s.pendingCabinetFormation = null;
+    if (!p || !cab || cab.premierId !== "player" || p.parliamentRole !== "governo" || (s.pendingCabinetFormation && (s.pendingCabinetFormation.remainingMinistries || []).length) || s.cabRepairDone === cab.turn) return;
+    if ((cab.ministries.player || []).length || s.playerMinistry) return;
+    s.cabRepairDone = cab.turn;
+    var moved = cabGive(cab, "player", 2);
+    if (!moved.length) return;
+    moved.forEach(function (x) { if (cab.assignments) delete cab.assignments[x.m]; });
+    s.pendingCabinetFormation = { remainingMinistries: moved.map(function (x) { return x.m; }), candidates: buildPlayerCabinetCandidatePool(moved.length) };
+    s.log.unshift({ week: s.turn, title: "Rimpasto: il partito del premier entra nel governo", choiceLabel: "Rimpasto",
+      result: "Il tuo partito guidava il governo senza nemmeno un ministero. Con un rimpasto gli alleati cedono " + moved.map(function (x) { return "il Ministero " + (MINISTRY_ARTICLED[x.m] || "di " + x.m) + " (" + cpName(x.from) + ")"; }).join(" e ") + ": tocca a te scegliere chi guiderà i due dicasteri.",
+      headlines: [], type: "dossier", cat: "Governo" });
+  }
+  var cabOrigNorm = normalizeLoadedState;
+  normalizeLoadedState = function () {
+    var r = cabOrigNorm.apply(this, arguments);
+    try { var keep = state; state = r; cabRepair(); state = keep; } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var cabOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    try { cabRepair(); } catch (e) { if (window.console) console.error(e); }
+    return await cabOrigCore.apply(this, arguments);
+  };
+  try { cabRepair(); } catch (e) {}
 
   render();
 })();
