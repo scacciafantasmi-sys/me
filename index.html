@@ -30656,7 +30656,7 @@
     var p = state.player, L = p.pendingLegge;
     var est = state.regime ? clamp(Math.round((L.acceptProb + constLawBonus(p.parliamentRole === "governo")) * 100), 3, 97) : lawVoteCount(lawFromPending(L), "si").estimate;
     return { id: "ai_dynamic", kind: "situazione", localDynamic: false, engageKind: "vigilia", eyebrow: "Parlamento — vigilia del voto", cat: "Parlamento",
-      title: "Vigilia del voto in Aula: " + L.title,
+      title: "Vigilia del voto in Aula: " + L.title, vigiliaLawTitle: L.title,
       brief: "Domani l'Aula vota la tua proposta di legge su " + L.noun + ". Le voci di corridoio" + (est < 40 ? " dicono che mancano voti" : est > 60 ? " la danno per favorita, ma con il voto segreto non si sa mai" : " parlano di una partita apertissima") + ". Come passi le ultime ore?",
       choices: [
         { label: "Tratti con un altro gruppo: voti in cambio di un favore", hint: "Più probabilità, ma il conto arriverà", effects: { reputazione: -1 }, engage: { vigilia: "patto" }, result: "La trattativa notturna porta voti in più. In cambio, hai promesso un favore che ti verrà chiesto presto." },
@@ -30698,9 +30698,15 @@
   function engageDueDossier() {
     var p = state.player, e = ensureEngage();
     if (!p || !p.playerIsLeader) return false;
+    // Segnalato da un giocatore: «anche dopo che c'è stato il voto mi spunta il dossier "Vigilia del voto
+    // in Aula"». Se la settimana della vigilia era occupata da altre scene, la vigilia scattava in ritardo,
+    // a voto già scaduto: lo stesso turno pendSweep chiudeva il voto, mostrava l'esito e poi rimetteva in
+    // coda la vigilia. Ora la vigilia esiste solo finché il voto è davvero "domani"; se è passata, si salta.
     if (p.inParliament && p.pendingLegge && !p.pendingLegge.vigilia && state.turn >= p.pendingLegge.resolveTurn - 1 && !p.pendingLegge.presidentReturned) {
       p.pendingLegge.vigilia = true;
-      state.aiDynamicDossier = engageBuildVigilia(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true;
+      if (state.turn <= p.pendingLegge.resolveTurn) {
+        state.aiDynamicDossier = engageBuildVigilia(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true;
+      }
     }
     if (state.turn - e.lastCbTurn >= ENGAGE_MIN_GAP) {
       var due = e.callbacks.filter(function (c) { return state.turn >= c.turn; })[0];
@@ -68748,6 +68754,21 @@
     else { state.aiDynamicDossier = q.stash.ai; state.currentDossierId = q.stash.id; q.stash = null; }
     if (!q.queue.length && !q.stash) state.dq = null;
     state.phase = "building";
+    dropStaleVigilia();
+  }
+  // La vigilia di un voto già avvenuto non ha più senso: al suo posto arriva il dossier ordinario della
+  // settimana (vale anche per i salvataggi in cui la vigilia era rimasta in coda dopo l'esito).
+  function isStaleVigilia(d) {
+    if (!d || d.engageKind !== "vigilia") return false;
+    var L = state.player && state.player.pendingLegge;
+    if (!L || L.presidentReturned) return true;
+    if (d.vigiliaLawTitle && d.vigiliaLawTitle !== L.title) return true;
+    return state.turn > L.resolveTurn;
+  }
+  function dropStaleVigilia() {
+    if (!state || state.phase !== "building" || state.currentDossierId !== "ai_dynamic" || !isStaleVigilia(state.aiDynamicDossier)) return;
+    state.aiDynamicDossier = null;
+    pickNextDossier();
   }
   if (typeof document !== "undefined") document.addEventListener("click", function (e) {
     var b = e.target && e.target.closest && e.target.closest("#advance-btn");
@@ -68768,6 +68789,7 @@
   var dqOrigRender = render;
   render = function () {
     try { dqSweep(); } catch (e) {}
+    try { dropStaleVigilia(); } catch (e) {}
     var r = dqOrigRender.apply(this, arguments);
     try { var b = document.getElementById("advance-btn"); if (b && state.phase === "result" && dqPending()) b.textContent = "Avanti: c'è ancora il dossier di questa settimana"; } catch (e) {}
     return r;
