@@ -43524,7 +43524,7 @@
       epochMoodDescriptor(avgMood).toLowerCase() + " (" + fmt1(avgMood) + "/10)" + (e.regimeType ? ", sotto " + regimeLabelName(e.regimeType) + "." : ".");
     // Leggi/mozioni/referendum/emendamenti della legislatura appena chiusa: state.policyHistory porta già
     // il campo "legislature" su ogni voce (vedi recordPolicyOutcome), basta filtrare per quello.
-    var legislaturePolicies = (state.policyHistory || []).filter(function (ph) { return ph.legislature === e.legislature; });
+    var legislaturePolicies = (state.policyHistory || []).filter(function (ph) { return typeof ph.week === "number" ? ph.week >= e.startWeek : ph.legislature === e.legislature; });
     var passedPolicies = legislaturePolicies.filter(function (ph) { return ph.passed; });
     var rejectedPolicies = legislaturePolicies.filter(function (ph) { return !ph.passed; });
     // Spesa per voce durante la legislatura: dal fondiLedger (già esistente, vedi recordFondiLedger),
@@ -51415,7 +51415,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
-    { d: "29 dicembre 2026", m: "partito", t: "Cronologia: i governi giusti in ogni legislatura", x: "Segnalato da un giocatore: nella Cronologia Elettorale i governi delle legislature avevano nomi sbagliati o mischiati. Ora ogni governo che si insedia viene registrato, con Presidente del Consiglio, partiti e settimana, e ogni legislatura mostra tutti i suoi governi in ordine, anche quelli nati dopo una crisi. Sistemato anche il doppio «Governo Governo» in alcuni testi." },
+    { d: "29 dicembre 2026", m: "partito", t: "Cronologia: i governi giusti in ogni legislatura", x: "Segnalato da un giocatore: nella Cronologia Elettorale i governi delle legislature avevano nomi sbagliati o mischiati. Ora ogni governo che si insedia viene registrato, con Presidente del Consiglio, partiti e settimana, e ogni legislatura mostra tutti i suoi governi in ordine, anche quelli nati dopo una crisi. Anche leggi e mozioni ora stanno nella legislatura in cui sono state votate davvero. Sistemato anche il doppio «Governo Governo» in alcuni testi." },
     { d: "29 dicembre 2026", m: "partito", t: "Il partito del premier ha i suoi ministeri", x: "Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». I dicasteri si dividevano solo in base ai seggi, e la richiesta di un alleato poteva portarsi via anche l'unico rimasto. Ora il partito di chi guida il governo ha almeno 3 ministeri, e un alleato non può chiederti un ministero se te ne resterebbero meno di 2. Nelle partite in corso, se guidi il governo senza ministeri, gli alleati te ne cedono 2 con un rimpasto e scegli tu chi metterci." },
     { d: "29 dicembre 2026", m: "partito", t: "Pacchetto loghi", x: "Richiesto dall'autore: all'inizio della partita, sotto il logo del tuo partito, e nella scheda Partiti c'è il «Pacchetto loghi». Un pulsante scarica i loghi ufficiali e li mette a tutti i partiti e alle organizzazioni (Unione Europea, sindacati, Confindustria…). Puoi anche caricare i tuoi: scegli più immagini insieme chiamate con la sigla (fdi.png, cgil.png, ue.png…) o un pacchetto .json, ed esportare i tuoi loghi per passarli ad altri giocatori. I loghi compaiono anche nei sondaggi e negli Attori Sociali e Istituzionali." },
     { d: "29 dicembre 2026", m: "partito", t: "L'ingresso in coalizione lo vota il congresso", x: "Richiesto dall'autore: chiedere di entrare in una coalizione già esistente non dà più una risposta immediata. Le condizioni che proponi al tavolo vanno al congresso della coalizione: i delegati di ogni partito membro, in proporzione ai sondaggi, votano, e l'esito arriva dopo 3 settimane con il voto partito per partito. Il rapporto che hai con ciascun alleato sposta i suoi delegati." },
@@ -74069,6 +74069,9 @@
     if (!r) return "Nessun governo in carica";
     return (r.premier ? "Governo " + r.premier : "Governo") + (r.label ? " — " + r.label : "") + (r.names.length ? " (" + r.names.join(", ") + ")" : "");
   }
+  // Anche leggi e mozioni finivano nella legislatura sbagliata: il numero di legislatura scritto su ogni
+  // voce non sempre coincide con quello dell'elezione (dipende da come si è formato il governo). Si usano
+  // le settimane: tutto ciò che è stato votato tra un'elezione e la successiva.
   var gtOrigLeg = legislaturePolicySummaryHtml;
   legislaturePolicySummaryHtml = function (legislature) {
     var html = gtOrigLeg.apply(this, arguments);
@@ -74077,10 +74080,20 @@
       var e = els.filter(function (x) { return x.legislature === legislature; }).pop();
       if (!e) return html;
       var next = els.filter(function (x) { return x.turn > e.turn; })[0];
-      var gs = gtBetween(e.turn, next ? next.turn : Infinity);
-      if (!gs.length) return html;
-      var block = '<p class="ci-hint"><strong>' + (gs.length === 1 ? "Governo della legislatura:" : "Governi della legislatura (" + gs.length + "):") + '</strong></p><ul class="enacted-policy-list">' + gs.map(gtItemHtml).join("") + "</ul>";
-      html = html.replace(/^<p class="ci-hint"><strong>Governo:<\/strong>[\s\S]*?<\/p>/, block);
+      var to = next ? next.turn : Infinity;
+      var gs = gtBetween(e.turn, to);
+      var pol = (state.policyHistory || []).filter(function (ph) { return typeof ph.week === "number" && ph.week >= e.turn && ph.week < to; })
+        .sort(function (a, b) { return a.week - b.week; });
+      if (!gs.length && !pol.length) return html;
+      var out = gs.length
+        ? '<p class="ci-hint"><strong>' + (gs.length === 1 ? "Governo della legislatura:" : "Governi della legislatura (" + gs.length + "):") + '</strong></p><ul class="enacted-policy-list">' + gs.map(gtItemHtml).join("") + "</ul>"
+        : (html.match(/^<p class="ci-hint"><strong>Governo:<\/strong>[\s\S]*?<\/p>/) || [""])[0];
+      var li = function (ph) { return "<li>" + ph.title + ' <span class="ci-hint">(' + ph.kind + ", " + ph.proposer + ", settimana " + ph.week + ")</span></li>"; };
+      var passed = pol.filter(function (ph) { return ph.passed; }), rejected = pol.filter(function (ph) { return !ph.passed; });
+      out += passed.length ? '<p class="ci-hint"><strong>Approvate (' + passed.length + '):</strong></p><ul class="enacted-policy-list">' + passed.map(li).join("") + "</ul>"
+        : '<p class="ci-hint">Nessuna proposta approvata in questa legislatura.</p>';
+      if (rejected.length) out += '<p class="ci-hint"><strong>Respinte (' + rejected.length + '):</strong></p><ul class="enacted-policy-list">' + rejected.map(li).join("") + "</ul>";
+      return out;
     } catch (err) { if (window.console) console.error(err); }
     return html;
   };
