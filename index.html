@@ -43453,7 +43453,7 @@
     // Segnalato da un giocatore: nel question time compariva «Il Governo dyn_coal_sovranista_294». Una
     // coalizione nata in partita e poi sciolta non ha più un nome in elenco: si usa l'ultimo nome noto,
     // altrimenti i partiti che sostengono il governo. Mai un id interno a schermo.
-    if (ge.lastLabel) return ge.lastLabel;
+    if (ge.lastLabel) return ge.lastLabel.replace(/^Governo (di scopo )?/, "");
     var names = (ge.memberIds || []).map(function (id) { if (id === "player") return state.player ? (state.player.short || state.player.name) : null; var pt = partyById(id); return pt ? (pt.short || pt.name) : null; }).filter(Boolean);
     if (names.length) return names.slice(0, 4).join("–");
     return entityNameFallback(ge.id);
@@ -43558,7 +43558,7 @@
     var playerInGovAtClose = !!(state.player && state.player.parliamentRole === "governo");
     state.countryEpochs.unshift({
       startWeek: e.startWeek, endWeek: state.turn, legislature: e.legislature, govLabel: e.govLabel,
-      govName: describeLegislatureGovernment({ id: e.govEntityId, memberIds: e.govMemberIds }, playerInGovAtClose),
+      govName: gtEpochDesc(e.startWeek) || describeLegislatureGovernment({ id: e.govEntityId, memberIds: e.govMemberIds }, playerInGovAtClose),
       name: name, summary: summary,
       passedPolicies: passedPolicies, rejectedPolicies: rejectedPolicies,
       spendingBreakdown: spendingBreakdown, improvements: improvements, worsenings: worsenings
@@ -43583,8 +43583,8 @@
       '<p class="ci-hint">Una cronaca delle grandi epoche di governo, con un nome che riassume come sono andate davvero e chi c\'era davvero al governo — comincia a registrarle da qui in avanti, non ricostruisce il passato di una partita già avviata.</p>';
     if (state.currentEpoch) {
       html += '<p class="eyebrow" style="margin-top:0.6rem">Epoca in corso</p><p class="ci-hint"><strong>' +
-        describeLegislatureGovernment({ id: state.currentEpoch.govEntityId, memberIds: state.currentEpoch.govMemberIds }, state.player && state.player.parliamentRole === "governo") +
-        '</strong> guida il paese dalla settimana ' + state.currentEpoch.startWeek + " (Legislatura " + state.currentEpoch.legislature + ").</p>";
+        gtCurrentDesc() +
+        '</strong> guida il paese (legislatura iniziata alla settimana ' + state.currentEpoch.startWeek + ", Legislatura " + state.currentEpoch.legislature + ").</p>";
     }
     if (epochs.length) {
       html += '<div class="party-directory">' + epochs.map(function (e, idx) {
@@ -51415,6 +51415,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "29 dicembre 2026", m: "partito", t: "Cronologia: i governi giusti in ogni legislatura", x: "Segnalato da un giocatore: nella Cronologia Elettorale i governi delle legislature avevano nomi sbagliati o mischiati. Ora ogni governo che si insedia viene registrato, con Presidente del Consiglio, partiti e settimana, e ogni legislatura mostra tutti i suoi governi in ordine, anche quelli nati dopo una crisi. Sistemato anche il doppio «Governo Governo» in alcuni testi." },
     { d: "29 dicembre 2026", m: "partito", t: "Il partito del premier ha i suoi ministeri", x: "Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». I dicasteri si dividevano solo in base ai seggi, e la richiesta di un alleato poteva portarsi via anche l'unico rimasto. Ora il partito di chi guida il governo ha almeno 3 ministeri, e un alleato non può chiederti un ministero se te ne resterebbero meno di 2. Nelle partite in corso, se guidi il governo senza ministeri, gli alleati te ne cedono 2 con un rimpasto e scegli tu chi metterci." },
     { d: "29 dicembre 2026", m: "partito", t: "Pacchetto loghi", x: "Richiesto dall'autore: all'inizio della partita, sotto il logo del tuo partito, e nella scheda Partiti c'è il «Pacchetto loghi». Un pulsante scarica i loghi ufficiali e li mette a tutti i partiti e alle organizzazioni (Unione Europea, sindacati, Confindustria…). Puoi anche caricare i tuoi: scegli più immagini insieme chiamate con la sigla (fdi.png, cgil.png, ue.png…) o un pacchetto .json, ed esportare i tuoi loghi per passarli ad altri giocatori. I loghi compaiono anche nei sondaggi e negli Attori Sociali e Istituzionali." },
     { d: "29 dicembre 2026", m: "partito", t: "L'ingresso in coalizione lo vota il congresso", x: "Richiesto dall'autore: chiedere di entrare in una coalizione già esistente non dà più una risposta immediata. Le condizioni che proponi al tavolo vanno al congresso della coalizione: i delegati di ogni partito membro, in proporzione ai sondaggi, votano, e l'esito arriva dopo 3 settimane con il voto partito per partito. Il rapporto che hai con ciascun alleato sposta i suoi delegati." },
@@ -73975,6 +73976,131 @@
     return await cabOrigCore.apply(this, arguments);
   };
   try { cabRepair(); } catch (e) {}
+
+  // ---------- Registro dei governi: chi ha governato davvero, legislatura per legislatura ----------
+  // Segnalato da un giocatore: nella Cronologia Elettorale i governi delle legislature erano sbagliati o
+  // mischiati. Lo storico salvava una sola composizione per legislatura, quella dell'apertura, e ci
+  // aggiungeva il partito del giocatore se era al governo in quel momento: un governo nato dopo una crisi
+  // (o uno da cui si era usciti) spariva, e i nomi di maggioranze diverse finivano nella stessa riga.
+  // Ora ogni governo che si insedia viene registrato con nome, Presidente del Consiglio, partiti e
+  // settimana; la cronologia mostra tutti i governi di ciascuna legislatura, nell'ordine.
+  function gtList() { return state.govTimeline || (state.govTimeline = []); }
+  function gtName(id) {
+    if (id === "player") return state.player ? state.player.name : "il tuo partito";
+    var pt = partyById(id); return pt ? pt.name : entityNameFallback(id);
+  }
+  function gtPremier(ge) {
+    var cab = state.cabinet;
+    if (cab && cab.premierId && (!ge.formedTurn || cab.turn >= ge.formedTurn)) {
+      if (cab.premierId === "player") return playerLeaderName();
+      if (ge.premierName && ge.premierHead !== "player") return ge.premierName;
+      var pt = partyById(cab.premierId); if (pt && pt.leader) return pt.leader;
+    }
+    if (ge.premierHead === "player") return playerLeaderName();
+    return ge.premierName || "";
+  }
+  function gtSnapshot() {
+    var ge = state.govEntity, p = state.player;
+    if (!ge) return null;
+    var ids = (ge.memberIds || []).filter(function (id) { return id !== "player"; });
+    if (p && p.parliamentRole === "governo") ids = ["player"].concat(ids);
+    var label = govEntityLabel() || "";
+    if (/^Governo /.test(label)) label = label.slice(8);
+    var premier = gtPremier(ge);
+    return { turn: state.turn, label: label, premier: premier, ids: ids, names: ids.map(gtName),
+      sig: ge.id + "|" + ids.slice().sort().join(",") + "|" + premier };
+  }
+  function gtRecord() {
+    var r = gtSnapshot(); if (!r) return;
+    var list = gtList(), last = list[list.length - 1];
+    if (last && last.sig === r.sig) return;
+    if (last && last.backfill && last.premier && last.premier === r.premier) { r.turn = last.turn; list.pop(); }
+    else if (last && (last.turn === r.turn || (last.backfill && last.turn >= r.turn - 1))) list.pop();
+    list.push(r);
+    if (list.length > 120) list.splice(0, list.length - 120);
+  }
+  // Partite già in corso: si ricostruisce quel che si può da epoche, crisi di governo e diario.
+  function gtBackfill(s) {
+    if (!s || s.govTimeline) return;
+    var out = [];
+    (s.countryEpochs || []).slice().reverse().forEach(function (ep) {
+      var m = /\(([^()]+)\)\s*$/.exec(ep.govName || "");
+      out.push({ turn: ep.startWeek, label: ep.govLabel || "", premier: "", ids: [], names: m ? m[1].split(", ") : [], backfill: true });
+    });
+    if (s.currentEpoch) {
+      var ids = (s.currentEpoch.govMemberIds || []).filter(function (id) { return id !== "player"; });
+      out.push({ turn: s.currentEpoch.startWeek, label: s.currentEpoch.govLabel || "", premier: "", ids: ids, names: ids.map(gtName), backfill: true });
+    }
+    (s.govCrises || []).slice().reverse().forEach(function (c) {
+      if (c.outcome !== "nuovo governo" && c.outcome !== "reincarico") return;
+      var lg = (s.log || []).filter(function (l) { return l.week === c.turn && /^(Nasce un|Reincarico)/.test(l.title || ""); })[0];
+      var label = lg && lg.choiceLabel ? lg.choiceLabel.replace(/^Governo (di scopo )?/, "") : "";
+      if (!label) {
+        // il diario delle prime settimane può essere già stato sfoltito: il nome del governo si ritrova
+        // spesso nei testi delle settimane successive («Il Governo Governo FdI–Lega–… sceglie…»)
+        (s.log || []).some(function (l) {
+          if (l.week < c.turn) return false;
+          var mm = /Governo (?:Governo |di scopo )?([A-Za-zÀ-ÿ0-9+.]+(?:–[A-Za-zÀ-ÿ0-9+.]+)+)/.exec(l.result || "");
+          if (mm) { label = mm[1]; return true; } return false;
+        });
+      }
+      out.push({ turn: c.turn, label: label, premier: c.premier || "", ids: [], names: [], backfill: true });
+    });
+    out.sort(function (a, b) { return a.turn - b.turn; });
+    s.govTimeline = out;
+  }
+  function gtBetween(from, to) {
+    return gtList().filter(function (g) { return g.turn >= from && g.turn < to; });
+  }
+  function gtItemHtml(g) {
+    var title = g.premier ? "Governo " + g.premier : (g.label ? "Governo di " + g.label : "Governo");
+    var sub = [];
+    if (g.label && g.premier) sub.push(g.label);
+    if (g.names && g.names.length) sub.push(g.names.join(", "));
+    return "<li><strong>" + title + "</strong>" + (sub.length ? " — " + sub.join(" · ") : "") +
+      ' <span class="ci-hint">(dalla settimana ' + g.turn + ")</span></li>";
+  }
+  function gtEpochDesc(from) {
+    var gs = gtBetween(from, Infinity);
+    return gs.map(function (g) { return (g.premier ? "Governo " + g.premier : "Governo") + (g.label ? " (" + g.label + ")" : ""); }).join(" → ");
+  }
+  function gtCurrentDesc() {
+    var r = gtSnapshot();
+    if (!r) return "Nessun governo in carica";
+    return (r.premier ? "Governo " + r.premier : "Governo") + (r.label ? " — " + r.label : "") + (r.names.length ? " (" + r.names.join(", ") + ")" : "");
+  }
+  var gtOrigLeg = legislaturePolicySummaryHtml;
+  legislaturePolicySummaryHtml = function (legislature) {
+    var html = gtOrigLeg.apply(this, arguments);
+    try {
+      var els = (state.electionResults || []).slice().sort(function (a, b) { return a.turn - b.turn; });
+      var e = els.filter(function (x) { return x.legislature === legislature; }).pop();
+      if (!e) return html;
+      var next = els.filter(function (x) { return x.turn > e.turn; })[0];
+      var gs = gtBetween(e.turn, next ? next.turn : Infinity);
+      if (!gs.length) return html;
+      var block = '<p class="ci-hint"><strong>' + (gs.length === 1 ? "Governo della legislatura:" : "Governi della legislatura (" + gs.length + "):") + '</strong></p><ul class="enacted-policy-list">' + gs.map(gtItemHtml).join("") + "</ul>";
+      html = html.replace(/^<p class="ci-hint"><strong>Governo:<\/strong>[\s\S]*?<\/p>/, block);
+    } catch (err) { if (window.console) console.error(err); }
+    return html;
+  };
+  var gtOrigInstall = gcInstall;
+  gcInstall = function () { var r = gtOrigInstall.apply(this, arguments); try { gtRecord(); } catch (e) {} return r; };
+  var gtOrigOpen = openNewEpoch;
+  openNewEpoch = function () { var r = gtOrigOpen.apply(this, arguments); try { gtRecord(); } catch (e) {} return r; };
+  var gtOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await gtOrigCore.apply(this, arguments);
+    try { gtRecord(); } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  var gtOrigNorm = normalizeLoadedState;
+  normalizeLoadedState = function () {
+    var r = gtOrigNorm.apply(this, arguments);
+    try { gtBackfill(r); var keep = state; state = r; gtRecord(); state = keep; } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  try { gtBackfill(state); gtRecord(); } catch (e) {}
 
   render();
 })();
