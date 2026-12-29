@@ -51413,6 +51413,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "29 dicembre 2026", m: "partito", t: "L'ingresso in coalizione lo vota il congresso", x: "Richiesto dall'autore: chiedere di entrare in una coalizione già esistente non dà più una risposta immediata. Le condizioni che proponi al tavolo vanno al congresso della coalizione: i delegati di ogni partito membro, in proporzione ai sondaggi, votano, e l'esito arriva dopo 3 settimane con il voto partito per partito. Il rapporto che hai con ciascun alleato sposta i suoi delegati." },
     { d: "28 dicembre 2026", m: "partito", t: "Contributi sociali nel taglio del cuneo fiscale", x: "Nella Politica Fiscale c'è un nuovo gruppo, «Contributi sociali (cuneo fiscale)»: si possono abbassare o alzare i contributi INPS a carico dell'azienda (oggi circa il 30% del lordo) e quelli a carico del lavoratore (circa 9,2%). Sono la voce più grossa delle entrate, circa il 13% del PIL, e ora nel grafico «Da dove arrivano i soldi» seguono le aliquote che fissi. Tagliare quelli dell'azienda aiuta l'occupazione e le imprese, tagliare quelli del lavoratore alza i salari; in entrambi i casi lo Stato incassa meno e il welfare ne risente." },
     { d: "28 dicembre 2026", m: "partito", t: "Bussola politica più leggibile e toccabile", x: "Sulla bussola i punti dei partiti vicini non si coprono più: si scostano quel tanto che basta, legati da una lineetta alla posizione vera, e le etichette cercano un posto libero. Ogni partito si può toccare, sulla bussola o nell'elenco: la sua scia si evidenzia e compare una scheda con posizione, famiglia, coalizione, spostamento dall'inizio e partiti più vicini. Toccandolo di nuovo, o con «Mostra tutti», torna la vista completa." },
     { d: "28 dicembre 2026", m: "partito", t: "Bussola politica nella scheda Partiti", x: "Sotto l'elenco dei partiti c'è una nuova tendina con il political compass: economia da sinistra a destra, e in verticale ordine e tradizione contro diritti e libertà. Ci sono tutti i partiti nella posizione di oggi e le scie del loro percorso. Il tuo partito si sposta con i temi delle scelte che fai: le scelte coerenti con la tua famiglia politica ti riportano alle origini, quelle contro la linea ti allontanano. Trovi anche la percentuale di coerenza e le ultime scelte che ti hanno spostato. Gli altri partiti derivano piano e si avvicinano agli alleati. Nei salvataggi già avviati il tuo percorso si ricostruisce dal diario." },
@@ -73643,6 +73644,127 @@
   }
   var cmpOrigDirectory = renderPartyDirectory;
   renderPartyDirectory = function () { var h = cmpOrigDirectory.apply(this, arguments); try { h += renderPoliticalCompass(); } catch (e) { if (window.console) console.error(e); } return h; };
+
+  // ---------- Congresso di coalizione: l'ingresso in una coalizione si vota ----------
+  // Richiesto dall'autore: chiedere di entrare in una coalizione già esistente non dà più una risposta
+  // immediata. Le condizioni proposte al tavolo vanno al congresso della coalizione: i delegati di ogni
+  // partito membro (in proporzione ai sondaggi) votano, e l'esito arriva dopo 3 settimane, con il
+  // voto partito per partito. Le probabilità del tavolo restano quelle mostrate: il voto le traduce in
+  // delegati, influenzati anche dal rapporto di ciascun partito con il tuo.
+  var CC_WEEKS = 3, CC_DELEGATES = 1000;
+  function ccPending() { var p = state.player; return p && p.coalCongress && !p.allianceId ? p.coalCongress : null; }
+  function ccStart() {
+    var n = anNeg, p = state.player; if (!n || n.kind !== "bloc") return null;
+    var info = anTargetInfo(n.kind, n.id); if (!info || info.categorical) return null;
+    if (!p.coalitionInviteCooldowns) p.coalitionInviteCooldowns = {};
+    if (p.allianceId || state.turn < (p.coalitionInviteCooldowns[n.id] || 0)) return null;
+    var odds = anOdds(n, info);
+    p.coalCongress = { bloc: n.id, name: info.name, neg: JSON.parse(JSON.stringify(n)), p: odds.p, start: state.turn, due: state.turn + CC_WEEKS };
+    anNeg = null;
+    var txt = "La tua richiesta di entrare in " + info.name + " passa al congresso della coalizione: i delegati dei partiti membri voteranno le condizioni che hai proposto. L'esito tra " + CC_WEEKS + " settimane.";
+    state.log.unshift({ week: state.turn, title: "Richiesta di ingresso in coalizione", choiceLabel: info.name, result: txt, headlines: [], type: "dossier", cat: "Strategia Elettorale" });
+    return txt;
+  }
+  // voto dei delegati: ogni partito membro vota in blocco o si divide, con una spinta che dipende dal rapporto con te
+  function ccVote(cc) {
+    var coal = coalitionById(cc.bloc), mem = coal ? liveCoalitionMemberIds(coal) : [];
+    if (!mem.length) return null;
+    var w = mem.map(function (m) { return Math.max(0.3, anPollOf(m)); }), tw = w.reduce(function (s, x) { return s + x; }, 0);
+    var approved = Math.random() < cc.p, rows = [];
+    mem.forEach(function (m, i) {
+      var d = Math.max(5, Math.round(CC_DELEGATES * w[i] / tw)), lean = clamp(cc.p + (cpRel(m) - 50) / 250, 0.03, 0.97);
+      var yesShare = clamp(lean + (Math.random() - 0.5) * 0.3, 0, 1);
+      var si = Math.round(d * yesShare), ast = Math.round((d - si) * Math.random() * 0.25);
+      rows.push({ id: m, d: d, si: si, no: d - si - ast, ast: ast });
+    });
+    // l'esito è quello estratto con le probabilità del tavolo: se i numeri lo contraddicono, si spostano i delegati più incerti
+    var tot = function (k) { return rows.reduce(function (s, r) { return s + r[k]; }, 0); };
+    var guard = 0;
+    while ((approved ? tot("si") <= tot("no") : tot("si") > tot("no")) && guard++ < 400) {
+      var r = rows[Math.floor(Math.random() * rows.length)];
+      if (approved && r.no > 0) { r.no--; r.si++; } else if (!approved && r.si > 0) { r.si--; r.no++; }
+    }
+    return { approved: approved, rows: rows, si: tot("si"), no: tot("no"), ast: tot("ast") };
+  }
+  function ccAst(n) { return n + (n === 1 ? " astenuto" : " astenuti"); }
+  function ccResolve() {
+    var p = state.player, cc = p && p.coalCongress; if (!cc) return;
+    if (p.allianceId) { p.coalCongress = null; return; }
+    if (state.turn < cc.due) return;
+    p.coalCongress = null;
+    var v = ccVote(cc);
+    if (!v) { state.log.unshift({ week: state.turn, title: "Congresso di coalizione annullato", choiceLabel: cc.name, result: "La coalizione " + cc.name + " non esiste più: il congresso non si tiene.", headlines: [], type: "dossier", cat: "Strategia Elettorale" }); return; }
+    var saved = anNeg; anNeg = cc.neg;
+    var orig = Math.random, first = true, res = null;
+    Math.random = function () { if (first) { first = false; return v.approved ? 0 : 0.9999; } return orig(); };
+    try { res = anCommit(); } finally { Math.random = orig; anNeg = saved; }
+    if (!res) return;
+    var detail = v.rows.map(function (r) { return cpName(r.id) + " " + r.si + " sì, " + r.no + " no" + (r.ast ? ", " + ccAst(r.ast) : ""); }).join("; ");
+    var head = "Il congresso di " + cc.name + " ha votato la tua richiesta di ingresso: " + v.si + " sì, " + v.no + " no" + (v.ast ? " e " + ccAst(v.ast) : "") + ". ";
+    var brief = head + (v.approved ? "Richiesta approvata: da oggi fai parte della coalizione, e le condizioni firmate al tavolo valgono davvero." : "Richiesta respinta: per ora resti fuori. Potrai ripresentarla tra 10 settimane.") + " Il voto partito per partito: " + detail + ".";
+    p.coalCongressLast = { week: state.turn, name: cc.name, approved: v.approved, si: v.si, no: v.no, ast: v.ast, rows: v.rows };
+    dqPush({ id: "ai_dynamic", kind: "notizia", localDynamic: false, cat: "Strategia Elettorale", eyebrow: "Congresso di coalizione · " + cc.name,
+      title: v.approved ? "Il congresso ti apre le porte" : "Il congresso dice no",
+      brief: brief,
+      choices: v.approved ? [
+        { label: "Ringrazia i delegati e prometti lealtà", hint: "Parti col piede giusto con i nuovi alleati", effects: { reputazione: rand(1, 2) }, result: "Il tuo discorso di ringraziamento al congresso viene accolto da un lungo applauso." },
+        { label: "Rivendica la vittoria davanti alle telecamere", hint: "Più visibilità, qualche alleato storce il naso", effects: { visibilita: rand(3, 5), reputazione: -rand(0, 0.8) }, result: "Le tue dichiarazioni fanno il giro dei telegiornali; tra gli alleati c'è chi le trova fuori luogo." }
+      ] : [
+        { label: "Accetta il verdetto e lavora per la prossima volta", hint: "Sobrio, tiene aperta la porta", effects: { reputazione: rand(0.5, 1.5) }, result: "Prendi atto del voto senza polemiche: nella coalizione qualcuno apprezza lo stile." },
+        { label: "Attacca i vertici che ti hanno chiuso la porta", hint: "Galvanizza la base, brucia i ponti", effects: { visibilita: rand(2, 4), iscritti: rand(5, 15), reputazione: -rand(0.5, 1.5) }, result: "L'attacco ai vertici della coalizione infiamma i tuoi, ma raffredda i rapporti." }
+      ] });
+  }
+  function ccHtml() {
+    var cc = ccPending(), p = state.player, h = "";
+    if (cc) {
+      var left = Math.max(0, cc.due - state.turn);
+      h += '<section aria-label="Congresso di coalizione" class="an-box cc-box"><p class="eyebrow">Congresso di coalizione</p><h3 style="margin:.1rem 0 .3rem">🗳️ ' + fxEsc(cc.name) + " vota il tuo ingresso</h3>" +
+        '<div class="cc-steps">' + [0, 1, 2, 3].map(function (i) { return '<i class="' + (state.turn - cc.start >= i ? "on" : "") + '"></i>'; }).join("") + "</div>" +
+        '<p class="ci-hint">Hai presentato la richiesta nella settimana ' + cc.start + ". I delegati dei partiti della coalizione discutono le condizioni che hai proposto: l'esito arriva " + (left ? "tra <b>" + left + " settiman" + (left === 1 ? "a" : "e") + "</b>" : "<b>questa settimana</b>") + ". Probabilità stimata di un sì al tavolo: " + Math.round(cc.p * 100) + "%.</p></section>";
+    }
+    var L = p && p.coalCongressLast;
+    if (L && state.turn - L.week <= 8) {
+      h += '<details class="log"><summary>Ultimo congresso di coalizione: ' + fxEsc(L.name) + " · " + (L.approved ? "approvato ✅" : "respinto ❌") + '<span>▾</span></summary><div class="cc-res"><div class="cc-bar"><span class="si" style="width:' + (L.si / Math.max(1, L.si + L.no + L.ast) * 100).toFixed(1) + '%"></span><span class="no" style="width:' + (L.no / Math.max(1, L.si + L.no + L.ast) * 100).toFixed(1) + '%"></span></div>' +
+        '<p class="ci-hint">Settimana ' + L.week + ": " + L.si + " sì · " + L.no + " no · " + ccAst(L.ast) + "</p><ul class=\"enacted-policy-list\">" + L.rows.map(function (r) { return "<li><strong>" + fxEsc(cpFullName(r.id)) + "</strong> (" + r.d + " delegati): " + r.si + " sì, " + r.no + " no" + (r.ast ? ", " + ccAst(r.ast) : "") + "</li>"; }).join("") + "</ul></div></details>";
+    }
+    return h;
+  }
+  var ccOrigPanel = renderCoalitionPanel;
+  renderCoalitionPanel = function () {
+    var out = ccOrigPanel.apply(this, arguments), x = "";
+    try { x = ccHtml(); } catch (e) { if (window.console) console.error(e); }
+    return x ? out.replace('<p class="eyebrow">Coalizioni e Alleanze</p>', '<p class="eyebrow">Coalizioni e Alleanze</p>' + x) : out;
+  };
+  var ccOrigAnHtml = anHtml;
+  anHtml = function () {
+    var h = ccOrigAnHtml.apply(this, arguments);
+    if (anNeg && anNeg.kind === "bloc" && h) h = h.replace("Proponi l\\'accordo", "Porta la richiesta al congresso").replace("Proponi l'accordo", "Porta la richiesta al congresso")
+      .replace('<p class="ci-hint">Se accettano,', '<p class="ci-hint">Entrare in una coalizione già esistente lo decide il suo congresso: i delegati dei partiti membri votano le tue condizioni e l\'esito arriva dopo ' + CC_WEEKS + ' settimane. Se accettano,');
+    return h;
+  };
+  window.addEventListener("click", function (e) {
+    if (!state || !state.player || state.career || !e.target || !e.target.closest) return;
+    var b = e.target.closest("[data-invite-bloc]");
+    if (b && ccPending()) { e.stopPropagation(); e.preventDefault(); showSaveStatus("Il congresso di " + ccPending().name + " sta già votando la tua richiesta: aspetta l'esito.", true); return; }
+    if (e.target.closest("[data-an-go]") && anNeg && anNeg.kind === "bloc") {
+      e.stopPropagation(); e.preventDefault();
+      var t = ccStart();
+      if (!t) { showSaveStatus("Non puoi ancora presentare questa richiesta.", true); render(); return; }
+      showSaveStatus(t, false); save(); render();
+    }
+  }, true);
+  var ccOrigCore = advanceTurnLogicCore;
+  advanceTurnLogicCore = async function () {
+    var r = await ccOrigCore.apply(this, arguments);
+    try { if (state.player && state.phase !== "setup" && !state.career) ccResolve(); } catch (e) { if (window.console) console.error(e); }
+    return r;
+  };
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = ".cc-steps{display:flex;gap:6px;margin:6px 0}.cc-steps i{flex:1;height:6px;border-radius:4px;background:rgba(255,255,255,.1)}.cc-steps i.on{background:var(--accent,#7c6cf0)}" +
+      ".cc-bar{display:flex;height:10px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.08);margin:6px 0}.cc-bar .si{background:var(--good,#3ecf8e)}.cc-bar .no{background:var(--critical,#e05555)}";
+    document.head.appendChild(css);
+  })();
 
   render();
 })();
