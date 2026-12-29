@@ -30656,7 +30656,7 @@
     var p = state.player, L = p.pendingLegge;
     var est = state.regime ? clamp(Math.round((L.acceptProb + constLawBonus(p.parliamentRole === "governo")) * 100), 3, 97) : lawVoteCount(lawFromPending(L), "si").estimate;
     return { id: "ai_dynamic", kind: "situazione", localDynamic: false, engageKind: "vigilia", eyebrow: "Parlamento — vigilia del voto", cat: "Parlamento",
-      title: "Vigilia del voto in Aula: " + L.title,
+      title: "Vigilia del voto in Aula: " + L.title, vigiliaLawTitle: L.title,
       brief: "Domani l'Aula vota la tua proposta di legge su " + L.noun + ". Le voci di corridoio" + (est < 40 ? " dicono che mancano voti" : est > 60 ? " la danno per favorita, ma con il voto segreto non si sa mai" : " parlano di una partita apertissima") + ". Come passi le ultime ore?",
       choices: [
         { label: "Tratti con un altro gruppo: voti in cambio di un favore", hint: "Più probabilità, ma il conto arriverà", effects: { reputazione: -1 }, engage: { vigilia: "patto" }, result: "La trattativa notturna porta voti in più. In cambio, hai promesso un favore che ti verrà chiesto presto." },
@@ -30698,9 +30698,15 @@
   function engageDueDossier() {
     var p = state.player, e = ensureEngage();
     if (!p || !p.playerIsLeader) return false;
+    // Segnalato da un giocatore: «anche dopo che c'è stato il voto mi spunta il dossier "Vigilia del voto
+    // in Aula"». Se la settimana della vigilia era occupata da altre scene, la vigilia scattava in ritardo,
+    // a voto già scaduto: lo stesso turno pendSweep chiudeva il voto, mostrava l'esito e poi rimetteva in
+    // coda la vigilia. Ora la vigilia esiste solo finché il voto è davvero "domani"; se è passata, si salta.
     if (p.inParliament && p.pendingLegge && !p.pendingLegge.vigilia && state.turn >= p.pendingLegge.resolveTurn - 1 && !p.pendingLegge.presidentReturned) {
       p.pendingLegge.vigilia = true;
-      state.aiDynamicDossier = engageBuildVigilia(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true;
+      if (state.turn <= p.pendingLegge.resolveTurn) {
+        state.aiDynamicDossier = engageBuildVigilia(); state.currentDossierId = "ai_dynamic"; state.phase = "building"; return true;
+      }
     }
     if (state.turn - e.lastCbTurn >= ENGAGE_MIN_GAP) {
       var due = e.callbacks.filter(function (c) { return state.turn >= c.turn; })[0];
@@ -43794,6 +43800,7 @@
     "Salute", "Ambiente e Transizione Ecologica", "Infrastrutture e Trasporti", "Lavoro e Politiche Sociali"
   ];
   var KEY_MINISTRIES = ["Economia e Finanze", "Interno", "Esteri", "Difesa"];
+  var PREMIER_MIN_MINISTRIES = 3;
   var MINISTRY_ARTICLED = {
     "Economia e Finanze": "dell'Economia e delle Finanze", "Interno": "dell'Interno", "Esteri": "degli Affari Esteri",
     "Difesa": "della Difesa", "Giustizia": "della Giustizia", "Istruzione": "dell'Istruzione", "Salute": "della Salute",
@@ -44656,6 +44663,17 @@
         counts = hamiltonApportion(sorted.map(function (x) { return x.w; }), MINISTRIES.length);
       }
     }
+    // Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». Chi esprime il
+    // Presidente del Consiglio senza essere il partito più grande (primarie, incarico dal Quirinale)
+    // riceveva dal solo calcolo proporzionale uno o zero dicasteri. Il partito del Premier ne ha sempre
+    // almeno PREMIER_MIN_MINISTRIES, presi a chi ne ha di più.
+    var premierMin = Math.min(PREMIER_MIN_MINISTRIES, MINISTRIES.length - (sorted.length - 1));
+    while (counts[0] < premierMin) {
+      var donor = -1;
+      for (var di = 1; di < counts.length; di++) if (counts[di] > 1 && (donor === -1 || counts[di] > counts[donor])) donor = di;
+      if (donor === -1) break;
+      counts[donor]--; counts[0]++;
+    }
     var allocation = { premierId: sorted[0].id, ministries: {} };
     var mIdx = 0;
     sorted.forEach(function (s, i) {
@@ -44761,6 +44779,9 @@
     if (!ge || !ge.memberIds) return;
     var allies = ge.memberIds.filter(function (id) { return id !== "player"; });
     if (!allies.length) return;
+    // Un alleato non può portarti via l'ultimo dicastero rimasto al partito: con un solo ministero la
+    // richiesta lasciava il partito (anche quello del Premier) senza nessun ministro.
+    if (pcf.remainingMinistries.length < 2) return;
     var keyHeld = pcf.remainingMinistries.filter(function (m) { return KEY_MINISTRIES.indexOf(m) !== -1; });
     if (!keyHeld.length) return;
     if (Math.random() > 0.55) return;
@@ -58012,6 +58033,34 @@
     }
   }
 
+  // Migrazione: salvataggi in cui il giocatore guida il governo ma il suo partito è rimasto senza alcun
+  // ministero (vedi PREMIER_MIN_MINISTRIES). Un piccolo rimpasto gli restituisce i dicasteri minimi,
+  // presi agli alleati che ne hanno di più, e il giocatore sceglie i ministri col solito dossier.
+  (function () {
+    var cab = state.cabinet, p = state.player;
+    if (!p || !cab || cab.premierId !== "player" || p.parliamentRole !== "governo" || !cab.ministries) return;
+    var pcf = state.pendingCabinetFormation;
+    if (pcf && pcf.remainingMinistries && pcf.remainingMinistries.length) return;
+    var mine = cab.ministries.player || [];
+    if (mine.length) return;
+    var taken = [];
+    while (taken.length < PREMIER_MIN_MINISTRIES) {
+      var donor = null;
+      Object.keys(cab.ministries).forEach(function (id) {
+        if (id !== "player" && cab.ministries[id].length > 1 && (!donor || cab.ministries[id].length > cab.ministries[donor].length)) donor = id;
+      });
+      if (!donor) break;
+      var m = cab.ministries[donor].pop();
+      if (cab.assignments) delete cab.assignments[m];
+      taken.push(m);
+    }
+    if (!taken.length) return;
+    cab.ministries.player = taken.slice();
+    state.pendingCabinetFormation = { remainingMinistries: taken.slice(), candidates: (pcf && pcf.candidates && pcf.candidates.length >= taken.length + 2) ? pcf.candidates : buildPlayerCabinetCandidatePool(taken.length), demand: null };
+    var text = "Piccolo rimpasto: il partito del Presidente del Consiglio era rimasto senza ministri. Passano al tuo partito i dicasteri " + taken.join(", ") + ": tocca a te scegliere chi li guiderà.";
+    state.log.unshift({ week: state.turn, title: "Rimpasto di governo", choiceLabel: "Ministeri al partito del Premier", result: text, headlines: [], type: "istituzioni", cat: "Governo" });
+  })();
+
   // ---------- Prima Repubblica: «L'Italia nel mondo» d'epoca ----------
   // Richiesto dall'autore: una versione per la Prima Repubblica del pannello degli esteri. Nazioni che
   // esistevano davvero (l'Unione Sovietica, la Germania Ovest, la Jugoslavia di Tito, la Santa Sede…, la
@@ -68748,6 +68797,21 @@
     else { state.aiDynamicDossier = q.stash.ai; state.currentDossierId = q.stash.id; q.stash = null; }
     if (!q.queue.length && !q.stash) state.dq = null;
     state.phase = "building";
+    dropStaleVigilia();
+  }
+  // La vigilia di un voto già avvenuto non ha più senso: al suo posto arriva il dossier ordinario della
+  // settimana (vale anche per i salvataggi in cui la vigilia era rimasta in coda dopo l'esito).
+  function isStaleVigilia(d) {
+    if (!d || d.engageKind !== "vigilia") return false;
+    var L = state.player && state.player.pendingLegge;
+    if (!L || L.presidentReturned) return true;
+    if (d.vigiliaLawTitle && d.vigiliaLawTitle !== L.title) return true;
+    return state.turn > L.resolveTurn;
+  }
+  function dropStaleVigilia() {
+    if (!state || state.phase !== "building" || state.currentDossierId !== "ai_dynamic" || !isStaleVigilia(state.aiDynamicDossier)) return;
+    state.aiDynamicDossier = null;
+    pickNextDossier();
   }
   if (typeof document !== "undefined") document.addEventListener("click", function (e) {
     var b = e.target && e.target.closest && e.target.closest("#advance-btn");
@@ -68768,6 +68832,7 @@
   var dqOrigRender = render;
   render = function () {
     try { dqSweep(); } catch (e) {}
+    try { dropStaleVigilia(); } catch (e) {}
     var r = dqOrigRender.apply(this, arguments);
     try { var b = document.getElementById("advance-btn"); if (b && state.phase === "result" && dqPending()) b.textContent = "Avanti: c'è ancora il dossier di questa settimana"; } catch (e) {}
     return r;
