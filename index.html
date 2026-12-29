@@ -43800,6 +43800,7 @@
     "Salute", "Ambiente e Transizione Ecologica", "Infrastrutture e Trasporti", "Lavoro e Politiche Sociali"
   ];
   var KEY_MINISTRIES = ["Economia e Finanze", "Interno", "Esteri", "Difesa"];
+  var PREMIER_MIN_MINISTRIES = 3;
   var MINISTRY_ARTICLED = {
     "Economia e Finanze": "dell'Economia e delle Finanze", "Interno": "dell'Interno", "Esteri": "degli Affari Esteri",
     "Difesa": "della Difesa", "Giustizia": "della Giustizia", "Istruzione": "dell'Istruzione", "Salute": "della Salute",
@@ -44662,6 +44663,17 @@
         counts = hamiltonApportion(sorted.map(function (x) { return x.w; }), MINISTRIES.length);
       }
     }
+    // Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». Chi esprime il
+    // Presidente del Consiglio senza essere il partito più grande (primarie, incarico dal Quirinale)
+    // riceveva dal solo calcolo proporzionale uno o zero dicasteri. Il partito del Premier ne ha sempre
+    // almeno PREMIER_MIN_MINISTRIES, presi a chi ne ha di più.
+    var premierMin = Math.min(PREMIER_MIN_MINISTRIES, MINISTRIES.length - (sorted.length - 1));
+    while (counts[0] < premierMin) {
+      var donor = -1;
+      for (var di = 1; di < counts.length; di++) if (counts[di] > 1 && (donor === -1 || counts[di] > counts[donor])) donor = di;
+      if (donor === -1) break;
+      counts[donor]--; counts[0]++;
+    }
     var allocation = { premierId: sorted[0].id, ministries: {} };
     var mIdx = 0;
     sorted.forEach(function (s, i) {
@@ -44767,6 +44779,9 @@
     if (!ge || !ge.memberIds) return;
     var allies = ge.memberIds.filter(function (id) { return id !== "player"; });
     if (!allies.length) return;
+    // Un alleato non può portarti via l'ultimo dicastero rimasto al partito: con un solo ministero la
+    // richiesta lasciava il partito (anche quello del Premier) senza nessun ministro.
+    if (pcf.remainingMinistries.length < 2) return;
     var keyHeld = pcf.remainingMinistries.filter(function (m) { return KEY_MINISTRIES.indexOf(m) !== -1; });
     if (!keyHeld.length) return;
     if (Math.random() > 0.55) return;
@@ -58017,6 +58032,34 @@
       if (state.player.parliamentRole === "governo") state.pendingGovernmentOath = true;
     }
   }
+
+  // Migrazione: salvataggi in cui il giocatore guida il governo ma il suo partito è rimasto senza alcun
+  // ministero (vedi PREMIER_MIN_MINISTRIES). Un piccolo rimpasto gli restituisce i dicasteri minimi,
+  // presi agli alleati che ne hanno di più, e il giocatore sceglie i ministri col solito dossier.
+  (function () {
+    var cab = state.cabinet, p = state.player;
+    if (!p || !cab || cab.premierId !== "player" || p.parliamentRole !== "governo" || !cab.ministries) return;
+    var pcf = state.pendingCabinetFormation;
+    if (pcf && pcf.remainingMinistries && pcf.remainingMinistries.length) return;
+    var mine = cab.ministries.player || [];
+    if (mine.length) return;
+    var taken = [];
+    while (taken.length < PREMIER_MIN_MINISTRIES) {
+      var donor = null;
+      Object.keys(cab.ministries).forEach(function (id) {
+        if (id !== "player" && cab.ministries[id].length > 1 && (!donor || cab.ministries[id].length > cab.ministries[donor].length)) donor = id;
+      });
+      if (!donor) break;
+      var m = cab.ministries[donor].pop();
+      if (cab.assignments) delete cab.assignments[m];
+      taken.push(m);
+    }
+    if (!taken.length) return;
+    cab.ministries.player = taken.slice();
+    state.pendingCabinetFormation = { remainingMinistries: taken.slice(), candidates: (pcf && pcf.candidates && pcf.candidates.length >= taken.length + 2) ? pcf.candidates : buildPlayerCabinetCandidatePool(taken.length), demand: null };
+    var text = "Piccolo rimpasto: il partito del Presidente del Consiglio era rimasto senza ministri. Passano al tuo partito i dicasteri " + taken.join(", ") + ": tocca a te scegliere chi li guiderà.";
+    state.log.unshift({ week: state.turn, title: "Rimpasto di governo", choiceLabel: "Ministeri al partito del Premier", result: text, headlines: [], type: "istituzioni", cat: "Governo" });
+  })();
 
   // ---------- Prima Repubblica: «L'Italia nel mondo» d'epoca ----------
   // Richiesto dall'autore: una versione per la Prima Repubblica del pannello degli esteri. Nazioni che
