@@ -51415,6 +51415,7 @@
   // escono. Va aggiornata a ogni nuova pubblicazione (in cima, il più recente). m: "partito", "carriera"
   // o "tutte" (vale per entrambe le modalità).
   var GAME_UPDATES = [
+    { d: "31 dicembre 2026", m: "partito", t: "Legge elettorale libera, Camera per Camera", x: "Proposta di un giocatore. Da governo scrivi la legge elettorale articolo per articolo: soglie di sbarramento libere anche con i decimali (per esempio 2,5%), sistema proporzionale, misto con la quota di collegi uninominali che vuoi, maggioritario o doppio turno, premio di maggioranza con soglia e seggi a scelta (tetto del 55%). Puoi dare regole diverse a Camera e Senato e decidere preferenze, voto disgiunto, recupero dei voti in coalizione e pluricandidature. Una tabella mostra subito i seggi che uscirebbero con i sondaggi di oggi. In Aula gli alleati presentano emendamenti: accoglierli aiuta il voto, respingerli lo complica." },
     { d: "29 dicembre 2026", m: "partito", t: "Cronologia: i governi giusti in ogni legislatura", x: "Segnalato da un giocatore: nella Cronologia Elettorale i governi delle legislature avevano nomi sbagliati o mischiati. Ora ogni governo che si insedia viene registrato, con Presidente del Consiglio, partiti e settimana, e ogni legislatura mostra tutti i suoi governi in ordine, anche quelli nati dopo una crisi. Anche leggi e mozioni ora stanno nella legislatura in cui sono state votate davvero. Sistemato anche il doppio «Governo Governo» in alcuni testi." },
     { d: "29 dicembre 2026", m: "partito", t: "Il partito del premier ha i suoi ministeri", x: "Segnalato da un giocatore: «ho formato il governo ma non ho manco un ministero». I dicasteri si dividevano solo in base ai seggi, e la richiesta di un alleato poteva portarsi via anche l'unico rimasto. Ora il partito di chi guida il governo ha almeno 3 ministeri, e un alleato non può chiederti un ministero se te ne resterebbero meno di 2. Nelle partite in corso, se guidi il governo senza ministeri, gli alleati te ne cedono 2 con un rimpasto e scegli tu chi metterci." },
     { d: "29 dicembre 2026", m: "partito", t: "Pacchetto loghi", x: "Richiesto dall'autore: all'inizio della partita, sotto il logo del tuo partito, e nella scheda Partiti c'è il «Pacchetto loghi». Un pulsante scarica i loghi ufficiali e li mette a tutti i partiti e alle organizzazioni (Unione Europea, sindacati, Confindustria…). Puoi anche caricare i tuoi: scegli più immagini insieme chiamate con la sigla (fdi.png, cgil.png, ue.png…) o un pacchetto .json, ed esportare i tuoi loghi per passarli ad altri giocatori. I loghi compaiono anche nei sondaggi e negli Attori Sociali e Istituzionali." },
@@ -74114,6 +74115,364 @@
     return r;
   };
   try { gtBackfill(state); gtRecord(); } catch (e) {}
+
+  // ---------- Legge elettorale libera: soglie a scelta, Camere diverse, emendamenti degli alleati ----------
+  // Proposta di un giocatore: «più libertà nella creazione della legge elettorale. Soglie di sbarramento
+  // arbitrarie (per esempio 2,5), più emendamenti sui vari aspetti reali e magari cambiare la modalità di
+  // elezione tra le due camere». La legge si scrive ora Camera per Camera: sistema (proporzionale, misto
+  // con la quota di collegi uninominali che si vuole, maggioritario, doppio turno), soglie libere al
+  // decimale, premio di maggioranza con soglia e dimensione a scelta (tetto del 55% dei seggi), più gli
+  // aspetti comuni: preferenze, voto disgiunto, recupero dei voti delle liste sotto soglia in coalizione,
+  // pluricandidature. Mentre la legge è in Aula gli alleati presentano emendamenti: accettarli rende più
+  // facile il voto, respingerli lo complica. Nei collegi uninominali vale la «legge del cubo» (i seggi
+  // crescono col cubo dei voti), attenuata dal voto disgiunto.
+  var EL2_SIS = [
+    { id: "proporzionale", label: "Proporzionale", desc: "I seggi seguono i voti." },
+    { id: "misto", label: "Misto", desc: "Una quota di seggi nei collegi uninominali, il resto proporzionale (come il Rosatellum)." },
+    { id: "maggioritario", label: "Maggioritario", desc: "Tutti i seggi in collegi uninominali a turno unico." },
+    { id: "doppioturno", label: "Doppio turno", desc: "Collegi uninominali con ballottaggio: premia ancora di più chi arriva primo." }
+  ];
+  var EL2_PREF = [["bloccate", "Liste bloccate"], ["una", "Una preferenza"], ["due", "Due preferenze (con alternanza di genere)"]];
+  var EL2_N = { camera: 400, senato: 200 };
+  function el2F(v) { v = Math.round(v * 10) / 10; return String(v).replace(".", ","); }
+  function el2Num(v, lo, hi, d) { v = parseFloat(String(v).replace(",", ".")); if (!isFinite(v)) v = d; return Math.round(clamp(v, lo, hi) * 10) / 10; }
+  function el2Copy(o) { return JSON.parse(JSON.stringify(o)); }
+  function el2Active() { return state.electoralSystem === "personalizzata" && !!state.elLaw; }
+  // La legge in vigore espressa con i nuovi parametri (anche quando è ancora una delle leggi di prima).
+  function el2Current() {
+    if (el2Active()) return el2Copy(state.elLaw);
+    var sys = state.electoralSystem || "proporzionale";
+    var ch = { sistema: sys === "maggioritario" || sys === "doppioturno" ? sys : "proporzionale", quota: 37,
+      sp: state.electoralThresholdParty || 3, sc: state.electoralThresholdCoalition || 10,
+      premioSoglia: sys === "stabilicum" ? 42 : 0, premioPct: sys === "stabilicum" ? 17.5 : 0 };
+    return { camera: ch, senato: el2Copy(ch), common: { preferenze: "bloccate", disgiunto: false, recupero: true, pluri: true } };
+  }
+  function el2Draft() {
+    var d = state.el2Draft;
+    if (!d || !d.camera) { var c = el2Current(); d = state.el2Draft = { name: "", same: JSON.stringify(c.camera) === JSON.stringify(c.senato), camera: c.camera, senato: c.senato, common: c.common }; }
+    return d;
+  }
+  function el2Cfg(d) { return { camera: el2Copy(d.camera), senato: el2Copy(d.same ? d.camera : d.senato), common: el2Copy(d.common) }; }
+  function el2SisLabel(id) { return (EL2_SIS.filter(function (o) { return o.id === id; })[0] || {}).label || id; }
+  function el2Uni(ch) { return ch.sistema === "proporzionale" ? 0 : ch.sistema === "misto" ? ch.quota : 100; }
+  function el2ChDesc(ch) {
+    var s = el2SisLabel(ch.sistema).toLowerCase() + (ch.sistema === "misto" ? " (" + el2F(ch.quota) + "% di collegi uninominali)" : "") +
+      ", soglia " + el2F(ch.sp) + "% per i partiti e " + el2F(ch.sc) + "% per le coalizioni";
+    if (ch.premioSoglia > 0 && ch.premioPct > 0) s += ", premio del " + el2F(ch.premioPct) + "% dei seggi a chi supera il " + el2F(ch.premioSoglia) + "%";
+    return s;
+  }
+  function el2Desc(cfg) {
+    var same = JSON.stringify(cfg.camera) === JSON.stringify(cfg.senato);
+    var s = same ? "per Camera e Senato: " + el2ChDesc(cfg.camera) : "alla Camera: " + el2ChDesc(cfg.camera) + "; al Senato: " + el2ChDesc(cfg.senato);
+    var c = cfg.common;
+    s += "; " + (EL2_PREF.filter(function (x) { return x[0] === c.preferenze; })[0] || ["", "liste bloccate"])[1].toLowerCase() +
+      (c.disgiunto ? ", voto disgiunto" : ", niente voto disgiunto") +
+      (c.recupero ? ", i voti delle liste sotto soglia contano per la coalizione" : ", i voti delle liste sotto soglia vanno persi") +
+      (c.pluri ? ", pluricandidature ammesse" : ", niente pluricandidature");
+    return s;
+  }
+  // Chi entra in Parlamento con le soglie di una Camera.
+  function el2Qualified(ch, common) {
+    var keepP = state.electoralThresholdParty, keepC = state.electoralThresholdCoalition, built;
+    state.electoralThresholdParty = ch.sp || 0.0001; state.electoralThresholdCoalition = ch.sc || 0.0001;
+    try { built = computeQualifiedElectionEntities(); } finally { state.electoralThresholdParty = keepP; state.electoralThresholdCoalition = keepC; }
+    var p = state.player, out = [];
+    built.entities.forEach(function (e) {
+      if (!e.isCoalition || common.recupero) { if (e.qualifies) out.push(e); return; }
+      // senza recupero, i voti delle liste sotto soglia non contano per la coalizione
+      var mv = function (id) { return id === "player" ? p.sondaggi : (state.parties[id] || 0); };
+      var votes = e.members.reduce(function (s, id) { return s + (mv(id) >= ch.sp ? mv(id) : 0); }, 0);
+      if (votes >= ch.sc && votes > 0) { out.push(Object.assign({}, e, { votes: votes })); return; }
+      e.members.forEach(function (id) { if (mv(id) >= ch.sp) out.push({ id: id, label: id === "player" ? p.name : gtName(id), votes: mv(id), members: [id], isCoalition: false, qualifies: true }); });
+    });
+    return out;
+  }
+  function el2Seats(q, ch, common, N) {
+    if (!q.length) return { seats: [], winner: -1 };
+    var votes = q.map(function (e) { return e.votes; });
+    var nU = Math.round(N * el2Uni(ch) / 100), nP = N - nU;
+    var k = ch.sistema === "doppioturno" ? (common.disgiunto ? 3.2 : 4) : (common.disgiunto ? 2.4 : 3);
+    var prop = hamiltonApportion(votes, nP);
+    var uni = nU ? hamiltonApportion(votes.map(function (v) { return Math.pow(v, k); }), nU) : votes.map(function () { return 0; });
+    var seats = prop.map(function (s, i) { return s + uni[i]; });
+    var top = 0; for (var i = 1; i < q.length; i++) if (votes[i] > votes[top]) top = i;
+    var winner = -1;
+    if (ch.premioSoglia > 0 && ch.premioPct > 0 && votes[top] >= ch.premioSoglia) {
+      var cap = Math.round(N * 0.55), mine = Math.max(seats[top], Math.min(cap, seats[top] + Math.round(N * ch.premioPct / 100)));
+      if (mine > seats[top]) {
+        var rest = hamiltonApportion(seats.map(function (s, j) { return j === top ? 0 : s; }), N - mine);
+        rest[top] = mine; seats = rest; winner = top;
+      }
+    }
+    return { seats: seats, winner: winner };
+  }
+  function el2Split(q, seats, sp, key, out) {
+    var p = state.player;
+    q.forEach(function (e, i) {
+      var tot = seats[i] || 0;
+      if (e.members.length === 1) { out[e.members[0]] = out[e.members[0]] || { camera: 0, senato: 0 }; out[e.members[0]][key] = tot; return; }
+      var mv = e.members.map(function (id) { return id === "player" ? p.sondaggi : (state.parties[id] || 0); });
+      var ok = e.members.map(function (id, j) {
+        if (mv[j] >= sp) return true;
+        if (id === "player") { try { var hs = regionalistHomeShare(p); if (hs !== null && hs >= 20) return true; } catch (err) {} }
+        return false;
+      });
+      if (ok.some(Boolean)) mv = mv.map(function (v, j) { return ok[j] ? v : 0; });
+      var split = hamiltonApportion(mv, tot);
+      e.members.forEach(function (id, j) { out[id] = out[id] || { camera: 0, senato: 0 }; out[id][key] = split[j]; });
+    });
+  }
+  function el2SeatsById(cfg) {
+    var out = {};
+    activeParties().forEach(function (pt) { out[pt.id] = { camera: 0, senato: 0 }; });
+    out.player = { camera: 0, senato: 0 };
+    var info = {};
+    ["camera", "senato"].forEach(function (key) {
+      var ch = cfg[key], q = el2Qualified(ch, cfg.common), r = el2Seats(q, ch, cfg.common, EL2_N[key]);
+      el2Split(q, r.seats, ch.sp, key, out);
+      info[key] = { q: q, winner: r.winner >= 0 ? q[r.winner] : null };
+    });
+    out.__info = info;
+    return out;
+  }
+  var el2OrigSeats = computeChamberSeatsById;
+  computeChamberSeatsById = function (qualified) {
+    if (!el2Active()) return el2OrigSeats.apply(this, arguments);
+    var r = el2SeatsById(state.elLaw), info = r.__info; delete r.__info;
+    (qualified || []).forEach(function (e) {
+      e.totalSeats = e.members.reduce(function (s, id) { return s + (r[id] ? r[id].camera + r[id].senato : 0); }, 0);
+      e.stabilicumBonus = !!(info.camera.winner && info.camera.winner.id === e.id);
+    });
+    state.el2LastWinner = info.camera.winner ? (info.camera.winner.id === "player" ? state.player.name : info.camera.winner.label) : null;
+    return r;
+  };
+  var el2OrigShort = electoralSystemShortLabel;
+  electoralSystemShortLabel = function () { return el2Active() ? (state.elLaw.name ? state.elLaw.name + ": " : "") + el2Desc(state.elLaw) : el2OrigShort.apply(this, arguments); };
+  var el2OrigNote = stabilicumElectionNote;
+  stabilicumElectionNote = function (qualified) {
+    if (!el2Active()) return el2OrigNote.apply(this, arguments);
+    var L = state.elLaw, hasPremio = L.camera.premioSoglia > 0 && L.camera.premioPct > 0;
+    return " Si è votato con " + (L.name ? "la legge «" + L.name + "»" : "la nuova legge elettorale") + "." +
+      (hasPremio ? (state.el2LastWinner ? " " + state.el2LastWinner + " supera il " + el2F(L.camera.premioSoglia) + "% e ottiene il premio di maggioranza." : " Nessuno supera il " + el2F(L.camera.premioSoglia) + "%: niente premio di maggioranza.") : "");
+  };
+  var el2OrigDescribe = describeElectoralLawChange;
+  describeElectoralLawChange = function (settings) {
+    if (settings && settings.v2) return el2Desc(settings.cfg);
+    if (el2Active() && settings && settings.sistema === "personalizzata") return el2Desc(state.elLaw);
+    return el2OrigDescribe.apply(this, arguments);
+  };
+  // Probabilità che la maggioranza approvi: si parte dalla fiducia di coalizione e ogni cambiamento pesa
+  // per quanto è grande, non più «un fattore = 18 punti». Un alleato che resterebbe sotto la nuova soglia
+  // si mette di traverso.
+  function el2Prob(cfg, amend) {
+    var cur = el2Current();
+    var base = electoralLawApproveProbability(electoralLawCurrentSettings());
+    var pen = 0;
+    ["camera", "senato"].forEach(function (k) {
+      var a = cfg[k], b = cur[k];
+      if (a.sistema !== b.sistema) pen += 0.1;
+      if (a.sistema === "misto" && b.sistema === "misto") pen += Math.abs(a.quota - b.quota) / 100 * 0.15;
+      pen += Math.min(0.12, Math.abs(a.sp - b.sp) * 0.03) + Math.min(0.08, Math.abs(a.sc - b.sc) * 0.01);
+      if ((a.premioSoglia > 0 && a.premioPct > 0) !== (b.premioSoglia > 0 && b.premioPct > 0)) pen += 0.08;
+      else pen += Math.abs(a.premioPct - b.premioPct) * 0.004 + Math.abs(a.premioSoglia - b.premioSoglia) * 0.003;
+    });
+    if (JSON.stringify(cfg.camera) !== JSON.stringify(cfg.senato)) pen += 0.03;
+    ["preferenze", "disgiunto", "recupero", "pluri"].forEach(function (k) { if (cfg.common[k] !== cur.common[k]) pen += 0.035; });
+    var sp = Math.max(cfg.camera.sp, cfg.senato.sp);
+    el2Allies().forEach(function (id) { if ((state.parties[id] || 0) < sp && (state.parties[id] || 0) >= Math.min(cur.camera.sp, cur.senato.sp) - 0.3) pen += 0.15; });
+    var bonus = 0;
+    (amend || []).forEach(function (a) { if (a.st === "si") bonus += 0.07; else if (a.st === "no") bonus -= 0.09; });
+    return clamp(base - pen + bonus, 0.04, 0.92);
+  }
+  function el2Allies() { return ((state.govEntity && state.govEntity.memberIds) || []).filter(function (id) { return id !== "player" && partyById(id); }); }
+  function el2Amendments(cfg) {
+    var allies = el2Allies().slice().sort(function (a, b) { return (state.parties[a] || 0) - (state.parties[b] || 0); });
+    var out = [], used = {};
+    var pick = function (pred) { var id = allies.filter(function (x) { return !used[x] && pred(x); })[0]; if (id) used[id] = 1; return id; };
+    var sp = Math.max(cfg.camera.sp, cfg.senato.sp);
+    var low = pick(function (id) { return (state.parties[id] || 0) < sp + 0.6; });
+    if (low) { var to = Math.max(0.5, Math.floor(((state.parties[low] || 1) - 0.3) * 2) / 2); if (to < sp) out.push({ who: low, kind: "soglia", v: to, text: "Abbassare la soglia per i partiti al " + el2F(to) + "% in entrambe le Camere" }); }
+    if (Math.max(cfg.camera.premioPct, cfg.senato.premioPct) >= 12 && (cfg.camera.premioSoglia > 0 || cfg.senato.premioSoglia > 0)) {
+      var a2 = pick(function () { return true; }); if (a2) out.push({ who: a2, kind: "premio", v: 10, text: "Ridurre il premio di maggioranza al 10% dei seggi" });
+    }
+    if (cfg.common.preferenze === "bloccate") { var a3 = pick(function () { return true; }); if (a3) out.push({ who: a3, kind: "pref", text: "Introdurre una preferenza: basta parlamentari nominati dai partiti" }); }
+    if (!cfg.common.recupero && out.length < 3) { var a4 = pick(function () { return true; }); if (a4) out.push({ who: a4, kind: "recupero", text: "Contare per la coalizione i voti delle liste sotto soglia" }); }
+    if (JSON.stringify(cfg.camera) !== JSON.stringify(cfg.senato) && out.length < 3) { var a5 = pick(function () { return true; }); if (a5) out.push({ who: a5, kind: "uguali", text: "Stesse regole al Senato e alla Camera, per evitare maggioranze diverse" }); }
+    if (el2Uni(cfg.camera) >= 60 && out.length < 3) { var a6 = pick(function () { return true; }); if (a6) out.push({ who: a6, kind: "quota", text: "Più proporzionale: collegi uninominali al massimo al 37%" }); }
+    var noPremio = !(cfg.camera.premioSoglia > 0 && cfg.camera.premioPct > 0);
+    if (noPremio && out.length < 3) { var big = allies.slice().reverse().filter(function (x) { return !used[x]; })[0]; if (big) { used[big] = 1; out.push({ who: big, kind: "addpremio", text: "Aggiungere un premio di maggioranza: 10% dei seggi a chi supera il 40%" }); } }
+    if (cfg.common.preferenze === "una" && out.length < 3) { var a7 = pick(function () { return true; }); if (a7) out.push({ who: a7, kind: "pref2", text: "Due preferenze con alternanza di genere, come nelle europee" }); }
+    if (cfg.common.disgiunto && out.length < 3) { var a8 = pick(function () { return true; }); if (a8) out.push({ who: a8, kind: "nodisg", text: "Niente voto disgiunto: chi vota il candidato vota anche la sua lista" }); }
+    if (cfg.common.pluri && out.length < 3) { var a9 = pick(function () { return true; }); if (a9) out.push({ who: a9, kind: "nopluri", text: "Stop alle pluricandidature: ogni candidato corre in un solo collegio" }); }
+    return out.slice(0, 3).map(function (a) { a.st = "open"; return a; });
+  }
+  function el2ApplyAmend(cfg, a) {
+    ["camera", "senato"].forEach(function (k) {
+      var ch = cfg[k];
+      if (a.kind === "soglia") ch.sp = Math.min(ch.sp, a.v);
+      if (a.kind === "premio") ch.premioPct = Math.min(ch.premioPct, a.v);
+      if (a.kind === "quota" && el2Uni(ch) > 37) { ch.sistema = "misto"; ch.quota = 37; }
+    });
+    if (a.kind === "pref") cfg.common.preferenze = "una";
+    if (a.kind === "addpremio") ["camera", "senato"].forEach(function (k) { cfg[k].premioSoglia = 40; cfg[k].premioPct = 10; });
+    if (a.kind === "pref2") cfg.common.preferenze = "due";
+    if (a.kind === "nodisg") cfg.common.disgiunto = false;
+    if (a.kind === "nopluri") cfg.common.pluri = false;
+    if (a.kind === "recupero") cfg.common.recupero = true;
+    if (a.kind === "uguali") cfg.senato = el2Copy(cfg.camera);
+  }
+  function el2Propose() {
+    var p = state.player, d = el2Draft();
+    if (p.parliamentRole !== "governo" || p.electoralLawLegislatureUsed === state.legislature || p.pendingElectoralLaw) return "Non puoi ancora depositare una legge elettorale.";
+    var name = (d.name || "").trim(); if (!name) return "Dai un nome alla tua legge elettorale.";
+    var cfg = el2Cfg(d); cfg.name = name;
+    var amend = el2Amendments(cfg);
+    p.electoralLawLegislatureUsed = state.legislature;
+    p.pendingElectoralLaw = { v2: true, name: name, cfg: cfg, amend: amend, sistema: "personalizzata", sogliaPartito: cfg.camera.sp, sogliaCoalizione: cfg.camera.sc, premioExtra: 0,
+      acceptProb: el2Prob(cfg, amend), resolveTurn: state.turn + 4 + Math.floor(Math.random() * 4) };
+    state.el2Draft = null;
+    state.log.unshift({ week: state.turn, title: "Proposta di legge elettorale depositata", choiceLabel: name,
+      result: "Il governo deposita «" + name + "»: " + el2Desc(cfg) + "." + (amend.length ? " In commissione gli alleati presentano " + amend.length + " emendament" + (amend.length === 1 ? "o" : "i") + ": decidi tu se accoglierli." : "") + " Serve il voto compatto della maggioranza.",
+      headlines: [], type: "legge", cat: "Legge Elettorale" });
+    return null;
+  }
+  function el2Answer(i, yes) {
+    var law = state.player.pendingElectoralLaw; if (!law || !law.v2) return;
+    var a = law.amend[i]; if (!a || a.st !== "open") return;
+    a.st = yes ? "si" : "no";
+    if (yes) el2ApplyAmend(law.cfg, a);
+    try { cpAddRel(a.who, yes ? 3 : -4); } catch (e) {}
+    law.sogliaPartito = law.cfg.camera.sp; law.sogliaCoalizione = law.cfg.camera.sc;
+    law.acceptProb = el2Prob(law.cfg, law.amend);
+  }
+  var el2OrigResolve = resolveElectoralLawIfDue;
+  resolveElectoralLawIfDue = function () {
+    var p = state.player, law = p && p.pendingElectoralLaw;
+    var v2 = law && law.v2 && state.turn >= law.resolveTurn;
+    if (v2) {
+      (law.amend || []).forEach(function (a) { if (a.st === "open") { a.st = "no"; try { cpAddRel(a.who, -2); } catch (e) {} } });
+      law.acceptProb = el2Prob(law.cfg, law.amend);
+      law.sogliaPartito = law.cfg.camera.sp; law.sogliaCoalizione = law.cfg.camera.sc;
+    }
+    var r = el2OrigResolve.apply(this, arguments);
+    if (v2 && state.electoralSystem === "personalizzata" && state.log.slice(0, 4).some(function (l) { return l.title === law.name && /viene approvata/.test(l.result || ""); })) {
+      state.elLaw = law.cfg;
+      var c = law.cfg.common, dc = (c.preferenze === "una" ? 0.1 : c.preferenze === "due" ? 0.2 : 0) + (c.pluri ? 0.05 : -0.05);
+      state.countryProfile.corruzione = clamp(state.countryProfile.corruzione + dc, 1, 10);
+    }
+    return r;
+  };
+  function el2NumField(label, path, v, lo, hi, step, hint) {
+    return '<label class="el2-f"><span>' + label + '</span><input type="text" inputmode="decimal" autocomplete="off" value="' + String(v).replace(".", ",") + '" data-el2-num="' + path + '" data-lo="' + lo + '" data-hi="' + hi + '">' + (hint ? '<small>' + hint + "</small>" : "") + "</label>";
+  }
+  function el2ChHtml(key, ch, cur) {
+    var h = '<div class="el2-ch"><p class="eyebrow">' + (key === "camera" ? "Camera · 400 seggi" : key === "senato" ? "Senato · 200 seggi" : "Camera e Senato") + "</p>";
+    var k = key === "both" ? "camera" : key;
+    h += '<div class="el2-sis">' + EL2_SIS.map(function (o) {
+      return '<button type="button" class="el2-pill' + (ch.sistema === o.id ? " on" : "") + '" data-el2-sis="' + k + '" data-v="' + o.id + '" title="' + o.desc + '">' + o.label + (cur && cur.sistema === o.id ? " (in vigore)" : "") + "</button>";
+    }).join("") + "</div>";
+    h += '<div class="el2-grid">';
+    if (ch.sistema === "misto") h += el2NumField("Collegi uninominali", k + ".quota", ch.quota, 5, 95, 1, "% dei seggi");
+    h += el2NumField("Soglia partiti", k + ".sp", ch.sp, 0, 10, 0.1, "% (es. 2,5)");
+    h += el2NumField("Soglia coalizioni", k + ".sc", ch.sc, 0, 20, 0.5, "%");
+    h += el2NumField("Premio: soglia", k + ".premioSoglia", ch.premioSoglia, 0, 50, 0.5, "% · 0 = nessun premio");
+    h += el2NumField("Premio: seggi", k + ".premioPct", ch.premioPct, 0, 25, 0.5, "% dei seggi (tetto 55%)");
+    return h + "</div></div>";
+  }
+  function el2Preview(cfg) {
+    var r; try { r = el2SeatsById(cfg); } catch (e) { return ""; }
+    delete r.__info;
+    var rows = Object.keys(r).filter(function (id) { return r[id].camera + r[id].senato > 0; })
+      .sort(function (a, b) { return (r[b].camera + r[b].senato) - (r[a].camera + r[a].senato); });
+    var cam = 0, sen = 0; rows.forEach(function (id) { cam += r[id].camera; sen += r[id].senato; });
+    return '<div class="el2-prev"><p class="eyebrow">Se si votasse oggi con questa legge</p><table><tr><th></th><th>Camera</th><th>Senato</th></tr>' +
+      rows.slice(0, 12).map(function (id) { return "<tr" + (id === "player" ? ' class="me"' : "") + "><td>" + fxEsc(pcName(id)) + "</td><td>" + r[id].camera + "</td><td>" + r[id].senato + "</td></tr>"; }).join("") +
+      "</table><p class=\"ci-hint\">Maggioranza: 201 alla Camera, 101 al Senato. Con i sondaggi di oggi entrano " + rows.length + " partiti.</p></div>";
+  }
+  renderElectoralLawProposal = function () {
+    var p = state.player;
+    if (!p || p.parliamentRole !== "governo") return "";
+    var html = '<section aria-label="Proponi una Legge Elettorale"><details class="log"' + (state.el2Open ? " open" : "") + ' data-el2-details><summary>Proponi una Legge Elettorale<span>▾</span></summary>';
+    var law = p.pendingElectoralLaw;
+    if (law) {
+      html += '<p class="ci-hint">La tua proposta <strong>«' + fxEsc(law.name) + '»</strong> è in discussione: si vota intorno alla settimana ' + law.resolveTurn + ".</p>";
+      if (law.v2) {
+        html += '<p class="ci-hint">' + fxEsc(el2Desc(law.cfg)) + ".</p>";
+        if ((law.amend || []).length) {
+          html += '<p class="eyebrow" style="margin-top:.6rem">Emendamenti degli alleati</p><div class="el2-amends">' + law.amend.map(function (a, i) {
+            return '<div class="el2-am"><div><strong>' + fxEsc(gtName(a.who)) + "</strong>: " + fxEsc(a.text) + "</div>" +
+              (a.st === "open" ? '<div class="el2-act"><button type="button" class="save-bar-btn primary" data-el2-am="' + i + '" data-v="1">Accogli</button><button type="button" class="save-bar-btn" data-el2-am="' + i + '" data-v="0">Respingi</button></div>'
+                : '<div class="ci-hint">' + (a.st === "si" ? "✅ Accolto" : "❌ Respinto") + "</div>") + "</div>";
+          }).join("") + "</div><p class=\"ci-hint\">Accogliere un emendamento cambia la legge ma compatta la maggioranza; respingerlo irrita chi l'ha presentato. Quelli senza risposta al momento del voto contano come respinti.</p>";
+        }
+        html += '<p class="ci-hint">Probabilità stimata che la maggioranza la approvi: <strong>' + Math.round(law.acceptProb * 100) + "%</strong>.</p>";
+      }
+      return html + "</details></section>";
+    }
+    if (p.electoralLawLegislatureUsed === state.legislature) return html + '<p class="ci-hint">Hai già usato la tua proposta di legge elettorale per questa legislatura: potrai riproporne una dalla prossima.</p></details></section>';
+    var d = el2Draft(), cur = el2Current(), cfg = el2Cfg(d);
+    html += '<p class="ci-hint">Scrivi la tua legge elettorale articolo per articolo: sistema e soglie (anche con i decimali) per ciascuna Camera, premio di maggioranza, preferenze e il resto. Una volta per legislatura; in Aula gli alleati presenteranno emendamenti. Legge in vigore: ' + fxEsc(el2Desc(cur)) + ".</p>" +
+      '<div class="field"><label class="field-label" for="el2-name">Nome della legge</label><input type="text" id="el2-name" maxlength="50" placeholder="Es. Legge Fontana" value="' + fxEsc(d.name || "") + '"></div>' +
+      '<div class="el2-sis" style="margin:.2rem 0 .6rem"><button type="button" class="el2-pill' + (d.same ? " on" : "") + '" data-el2-same="1">Stesse regole per le due Camere</button><button type="button" class="el2-pill' + (!d.same ? " on" : "") + '" data-el2-same="0">Regole diverse per Camera e Senato</button></div>';
+    html += d.same ? el2ChHtml("both", d.camera, cur.camera) : el2ChHtml("camera", d.camera, cur.camera) + el2ChHtml("senato", d.senato, cur.senato);
+    var c = d.common;
+    html += '<div class="el2-ch"><p class="eyebrow">Altri articoli</p>' +
+      '<div class="el2-row"><span>Preferenze</span><div class="el2-sis">' + EL2_PREF.map(function (x) { return '<button type="button" class="el2-pill' + (c.preferenze === x[0] ? " on" : "") + '" data-el2-c="preferenze" data-v="' + x[0] + '">' + x[1] + "</button>"; }).join("") + "</div></div>" +
+      [["disgiunto", "Voto disgiunto", "Sì: si può votare il candidato di collegio di un partito e la lista di un altro (attenua il vantaggio di chi vince i collegi)"],
+       ["recupero", "Recupero dei voti in coalizione", "Sì: i voti delle liste sotto soglia contano per la coalizione"],
+       ["pluri", "Pluricandidature", "Sì: un candidato può correre in più collegi"]].map(function (x) {
+        return '<div class="el2-row"><span title="' + x[2] + '">' + x[1] + '</span><div class="el2-sis"><button type="button" class="el2-pill' + (c[x[0]] ? " on" : "") + '" data-el2-c="' + x[0] + '" data-v="1">Sì</button><button type="button" class="el2-pill' + (!c[x[0]] ? " on" : "") + '" data-el2-c="' + x[0] + '" data-v="0">No</button></div></div>';
+      }).join("") + "</div>";
+    html += el2Preview(cfg);
+    html += '<p class="ci-hint">Probabilità stimata che la maggioranza la approvi: <strong>' + Math.round(el2Prob(cfg) * 100) + "%</strong> (più cambi rispetto alla legge in vigore, più è difficile; un alleato che resterebbe sotto la nuova soglia si mette di traverso).</p>" +
+      '<button class="save-bar-btn primary" type="button" data-el2-go style="align-self:flex-start">Deposita la legge elettorale</button></details></section>';
+    return html;
+  };
+  function el2Rerender() { save(); render(); }
+  document.addEventListener("toggle", function (e) { if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-el2-details")) state.el2Open = e.target.open; }, true);
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-el2-sis],[data-el2-same],[data-el2-c],[data-el2-go],[data-el2-am]");
+    if (!t) return;
+    var d = el2Draft();
+    if (t.hasAttribute("data-el2-sis")) {
+      var ch = d[t.getAttribute("data-el2-sis")]; ch.sistema = t.getAttribute("data-v");
+      if (ch.sistema === "misto" && !(ch.quota > 0)) ch.quota = 37;
+    } else if (t.hasAttribute("data-el2-same")) {
+      d.same = t.getAttribute("data-el2-same") === "1"; if (d.same) d.senato = el2Copy(d.camera);
+    } else if (t.hasAttribute("data-el2-c")) {
+      var key = t.getAttribute("data-el2-c"), v = t.getAttribute("data-v");
+      d.common[key] = key === "preferenze" ? v : v === "1";
+    } else if (t.hasAttribute("data-el2-am")) {
+      el2Answer(parseInt(t.getAttribute("data-el2-am"), 10), t.getAttribute("data-v") === "1");
+    } else if (t.hasAttribute("data-el2-go")) {
+      var err = el2Propose();
+      showSaveStatus(err || "Legge elettorale depositata: l'esito arriverà tra qualche settimana.", !!err);
+    }
+    el2Rerender();
+  });
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    if (t.id === "el2-name") { el2Draft().name = t.value; save(); return; }
+    var path = t.getAttribute("data-el2-num"); if (!path) return;
+    var d = el2Draft(), parts = path.split(".");
+    d[parts[0]][parts[1]] = el2Num(t.value, parseFloat(t.getAttribute("data-lo")), parseFloat(t.getAttribute("data-hi")), d[parts[0]][parts[1]]);
+    if (d.same) d.senato = el2Copy(d.camera);
+    el2Rerender();
+  });
+  document.addEventListener("input", function (e) { if (e.target && e.target.id === "el2-name") el2Draft().name = e.target.value; });
+  (function () {
+    var st = document.createElement("style");
+    st.textContent = ".el2-ch{border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:.7rem .8rem;margin:.5rem 0}" +
+      ".el2-sis{display:flex;flex-wrap:wrap;gap:.35rem}.el2-pill{border:1px solid rgba(255,255,255,.18);background:transparent;color:inherit;border-radius:999px;padding:.35rem .75rem;font:inherit;font-size:.85rem;cursor:pointer}" +
+      ".el2-pill.on{background:var(--accent,#7c6cff);border-color:transparent;color:#fff}" +
+      ".el2-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:.5rem;margin-top:.6rem}" +
+      ".el2-f{display:flex;flex-direction:column;gap:.2rem;font-size:.82rem}.el2-f input{font:inherit;padding:.4rem .5rem;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.25);color:inherit;width:100%;box-sizing:border-box}.el2-f small{opacity:.65}" +
+      ".el2-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;margin:.4rem 0}.el2-row>span{font-size:.88rem}" +
+      ".el2-prev table{width:100%;border-collapse:collapse;font-size:.85rem}.el2-prev td,.el2-prev th{padding:.2rem .4rem;text-align:right}.el2-prev td:first-child,.el2-prev th:first-child{text-align:left}.el2-prev tr.me td{font-weight:700;color:var(--accent,#9f93ff)}" +
+      ".el2-am{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;align-items:center;padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,.08)}.el2-act{display:flex;gap:.4rem}";
+    document.head.appendChild(st);
+  })();
 
   render();
 })();
