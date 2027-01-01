@@ -185,41 +185,63 @@ function dspLib(){
   const midi=f=>69+12*Math.log2(f/440);
   function nearest(m,key,scale){let b=0,bd=99;for(let n=Math.floor(m)-3;n<=m+4;n++)if(SC[scale].includes((((n-key)%12)+12)%12)&&Math.abs(n-m)<bd){bd=Math.abs(n-m);b=n}return b}
   function degUp(n,key,scale,k){const S=SC[scale],dir=Math.sign(k);let c=Math.abs(k);while(c){n+=dir;if(S.includes((((n-key)%12)+12)%12))c--}return n}
-  /* Intonazione automatica: YIN + TD-PSOLA (conserva il timbro della voce) */
+  /* Altezza della voce ogni 5 ms. Per ogni istante si tengono più ipotesi e si sceglie il percorso più credibile
+     su tutta la frase: così non salta d'ottava e non si perde nelle code delle parole. */
+  function track(x,sr){
+    const ds=Math.max(1,Math.round(sr/22050)),s=sr/ds,M=Math.floor(x.length/ds),y=new Float32Array(M);for(let i=0;i<M;i++){let v=0;for(let k=0;k<ds;k++)v+=x[i*ds+k];y[i]=v/ds}
+    const hop=.005*s,W=Math.floor(s*.022),lo=Math.floor(s/900),hi=Math.floor(s/65),n=Math.floor(M/hop)+1,f=new Float32Array(n),K=5,ct=new Float32Array(n*K),cc=new Float32Array(n*K).fill(9),L=2048,re=new Float32Array(L),im=new Float32Array(L),d=new Float32Array(hi+2),cu=new Float32Array(L+1);
+    let pk=0;for(const v of y)pk=Math.max(pk,Math.abs(v));const gate=Math.max(1e-7,pk*pk*2.5e-5);
+    for(let i=0;i<n;i++){const p=Math.round(i*hop-(W+hi/3)/2);if(p<0||p+W+hi+2>=M)continue;
+      /* differenza YIN con una sola trasformata: parte reale = finestra corta, parte immaginaria = finestra lunga */
+      const T=W+hi+2;cu[0]=0;for(let k=0;k<T;k++)cu[k+1]=cu[k]+y[p+k]*y[p+k];if(cu[W]/W<gate)continue;
+      re.fill(0);im.fill(0);for(let k=0;k<W;k++)re[k]=y[p+k];for(let k=0;k<T;k++)im[k]=y[p+k];fft(re,im);
+      for(let k=0;k<=L/2;k++){const q=(L-k)%L,ar=(re[k]+re[q])/2,ai=(im[k]-im[q])/2,br=(im[k]+im[q])/2,bi=(re[q]-re[k])/2,r=ar*br+ai*bi,m=ar*bi-ai*br;re[k]=r;im[k]=m;if(q!==k){re[q]=r;im[q]=-m}}
+      fft(re,im,true);let sum=0;d[0]=1;for(let t=1;t<=hi+1;t++){const q=Math.max(0,cu[W]+cu[t+W]-cu[t]-2*re[t]);sum+=q;d[t]=sum?q*t/sum:1}
+      const c=[];for(let t=lo;t<=hi;t++)if(d[t]<.5&&d[t]<=d[t-1]&&d[t]<d[t+1]){const a=d[t-1],b=d[t],e=d[t+1],z=a-2*b+e,u=z>0?Math.max(-1,Math.min(1,(a-e)/(2*z))):0;c.push([t+u,b+.05*Math.log2(t/lo)])}
+      c.sort((a,b)=>a[1]-b[1]);for(let k=0;k<Math.min(K,c.length);k++){ct[i*K+k]=Math.log2(s/c[k][0]);cc[i*K+k]=c[k][1]}}
+    /* percorso migliore; lo stato K è "nessuna nota" */
+    const S=K+1,bk=new Uint8Array(n*S);let co=new Float32Array(S).fill(1e9),nx=new Float32Array(S);co[K]=0;
+    for(let i=0;i<n;i++){for(let k=0;k<S;k++){const own=k===K?.45:cc[i*K+k];let b=1e9,w=K;if(own<9)for(let j=0;j<S;j++){let t=0;if(i){if(j===K&&k===K)t=0;else if(j===K||k===K)t=.35;else{if(cc[(i-1)*K+j]>=9)continue;const g=Math.abs(ct[i*K+k]-ct[(i-1)*K+j]);t=Math.min(1.1,g*(g>.06?2.2:.6))}}else if(j!==K)continue;const v=co[j]+t;if(v<b){b=v;w=j}}nx[k]=b+own;bk[i*S+k]=w}[co,nx]=[nx,co]}
+    let k=0;for(let q=1;q<S;q++)if(co[q]<co[k])k=q;for(let i=n-1;i>=0;i--){f[i]=k===K?0:Math.pow(2,ct[i*K+k]);k=bk[i*S+k]}
+    /* via i frammenti sotto i 25 ms: sono rumori, non note */
+    for(let i=0;i<n;){if(!f[i]){i++;continue}let e=i;while(e<n&&f[e])e++;if(e-i<5)f.fill(0,i,e);i=e}return f}
+  /* quale nota della scala: si decide sulla voce senza vibrato, e una nota troppo breve non vale */
+  function goal(f,o){const F=f.length,t=new Float32Array(F),m=new Float32Array(F);for(let i=0;i<F;i++)m[i]=f[i]?midi(f[i]):0;
+    for(let a=0;a<F;){if(!f[a]){a++;continue}let e=a;while(e<F&&f[e])e++;const u=new Float32Array(e-a),R=o.mode==='hard'||o.speed<=20?5:11;for(let i=a;i<e;i++){const q=Array.from(m.subarray(Math.max(a,i-R),Math.min(e,i+R+1))).sort((p,z)=>p-z);u[i-a]=q[q.length>>1]}
+      let l=0;for(let i=a;i<e;i++){const z=u[i-a];let g=nearest(z,o.key,o.scale);if(l&&Math.abs(l-z)<Math.abs(g-z)+.24)g=l;t[i]=l=g}
+      for(let go=true,c=0;go&&c<40;c++){go=false;for(let i=a;i<e;){let b=i;while(b<e&&t[b]===t[i])b++;if(b-i<11&&(i>a||b<e)){const L=i>a?t[i-1]:null,Q=b<e?t[b]:null;let z=0;for(let k=i;k<b;k++)z+=u[k-a];z/=b-i;t.fill(L===null?Q:Q===null?L:Math.abs(L-z)<=Math.abs(Q-z)?L:Q,i,b);go=true}i=b}}
+      a=e}return{m,t}}
+  /* Intonazione automatica: riscrive i periodi della voce uno a uno, a distanza giusta e senza arrotondare al campione.
+     Il timbro resta quello di chi canta; consonanti e respiri passano intatti. */
   function autopitch(ch,sr,o){
-    const x=mono(ch),N=x.length,f=pitchTrack(x,sr),H=.01*sr,F=f.length,tgt=new Float32Array(F),cor=new Float32Array(F);
-    let last=0,c=0;const al=o.speed<=1?1:1-Math.exp(-10/o.speed);
-    for(let i=0;i<F;i++){
-      if(!f[i]){last=0;c=0;continue}
-      const m=midi(f[i]);let t=nearest(m,o.key,o.scale);if(last&&Math.abs(last-m)<Math.abs(t-m)+.3)t=last;last=t;tgt[i]=t;
-      c+=((t-m)*o.amt-c)*al;cor[i]=c;
-      if(o.ed){const z=i*.01,e=o.ed.find(q=>z>=q.a&&z<q.b);if(e&&(e.s||e.f)){const u=Math.min(1,(z-e.a)/.03,(e.b-z)/.03);cor[i]=c+(e.s+(e.m-m)*(e.f||0))*Math.max(0,u);tgt[i]=t+Math.round(e.s)}}
-    }
-    const mk=[0];let t=0;
-    while(t<N-1){const i=Math.min(F-1,Math.round(t/H)),v=f[i]>0,p=v?sr/f[i]:H;let q=Math.round(t+p);
-      if(v){const r=Math.floor(p*.2);let b=-9,bi=q;for(let k=Math.max(mk[mk.length-1]+Math.floor(p*.6),q-r);k<=Math.min(N-1,q+r);k++)if(x[k]>b){b=x[k];bi=k}q=bi}
-      if(q<=t)q=t+Math.ceil(p);t=Math.min(N-1,q);mk.push(t)}
+    const x=mono(ch),N=x.length,f=track(x,sr),H=.005*sr,F=f.length,{m,t:tgt}=goal(f,o),cor=new Float32Array(F);
+    const al=o.speed<=1?1:1-Math.exp(-5/o.speed);let c=0;
+    for(let i=0;i<F;i++){if(!f[i]){c=0;continue}const w=(tgt[i]-m[i])*o.amt;/* inizio di parola: parte già vicino alla nota, niente miagolio */
+      if(!f[i-1]&&o.speed>1)c=w*.5;c+=(w-c)*al;cor[i]=c;
+      if(o.ed){const z=i*.005,e=o.ed.find(q=>z>=q.a&&z<q.b);if(e&&(e.s||e.f)){const u=Math.min(1,(z-e.a)/.03,(e.b-z)/.03);cor[i]=c+(e.s+(e.m-m[i])*(e.f||0))*Math.max(0,u);tgt[i]+=Math.round(e.s)}}}
+    const at=(a,t)=>{const u=t/H,i=Math.max(0,Math.min(F-1,Math.floor(u))),j=Math.min(F-1,i+1),e=Math.min(1,Math.max(0,u-i));if(!f[i])return a[j];if(!f[j])return a[i];return Math.abs(a[i]-a[j])>9?a[e<.5?i:j]:a[i]+(a[j]-a[i])*e};
+    /* segni sui periodi: dal punto più forte di ogni tratto, avanti e indietro, seguendo la somiglianza con il periodo accanto */
+    const mk=[],mp=[],lp=new Float32Array(N);{const k=1-Math.exp(-2*Math.PI*1200/sr);let a=0,b=0;for(let i=0;i<N;i++){a+=(x[i]-a)*k;b+=(a-b)*k;lp[i]=b}}
+    const next=(t,d,P)=>{const W=Math.round(P*.5),R=Math.max(3,Math.ceil(P*.12)),c0=Math.round(t),q0=Math.round(t+d*P),sc=q=>{let r=0,a=1e-12,b=1e-12;for(let k=-W;k<=W;k+=2){const u=lp[c0+k]||0,v=lp[q+k]||0;r+=u*v;a+=u*u;b+=v*v}return r/Math.sqrt(a*b)};
+      let bs=-9,bq=q0;for(let q=q0-R;q<=q0+R;q++){const v=sc(q)-.15*((q-q0)/R)**2;if(v>bs){bs=v;bq=q}}const a=sc(bq-1),b=sc(bq),e=sc(bq+1),z=a-2*b+e;return bq+(z<0?Math.max(-.5,Math.min(.5,(a-e)/(2*z))):0)+(t-c0)};
+    const seg=[];for(let a=0;a<F;){if(!f[a]){a++;continue}let e=a;while(e<F&&f[e])e++;const A=Math.max(1,Math.round((a-.5)*H)),B=Math.min(N-2,Math.round((e-.5)*H));seg.push([A,B]);
+      let bi=A,bv=-1;for(let i=A;i<=B;i++){const v=Math.abs(lp[i]);if(v>bv){bv=v;bi=i}}const l=[bi];for(let t=bi;;){const P=sr/at(f,t);t=Math.max(t+P*.6,next(t,1,P));if(t>B)break;l.push(t)}const g=[];for(let t=bi;;){const P=sr/at(f,t);t=Math.min(t-P*.6,next(t,-1,P));if(t<A)break;g.push(t)}
+      for(const t of g.reverse().concat(l)){mk.push(t);mp.push(sr/at(f,t))}a=e}
     const voices={classic:[[0,1,0]],hard:[[0,1,0]],duet:[[0,.8,0],['d2',.55,0]],big:[[0,.75,0],['d2',.45,-.7],['d4',.4,.7],['o-',.35,0]],robot:[['r',1,0]],deep:[['o-',.9,0],[0,.3,0]],low:[['n-5',1,0,.794]],high:[['o+',.8,0],[0,.35,0]],choir:[[0,.6,0],[.12,.4,-.8],[-.12,.4,.8],['d2',.3,-.4],['d-3',.3,.4]]}[o.mode]||[[0,1,0]];
-    const st=ch.length>1||voices.length>1,out=st?[new Float32Array(N),new Float32Array(N)]:[new Float32Array(N)];
-    for(const [sh,gain,pan,fo=1] of voices){/* fo<1: il grano si allunga e con lui scendono le formanti, la voce sembra più grande */
-      const buf=ch.map(()=>new Float32Array(N)),ws=new Float32Array(N);let ts=0,j=0;
-      while(ts<N-1){
-        while(j<mk.length-1&&Math.abs(mk[j+1]-ts)<=Math.abs(mk[j]-ts))j++;
-        const i=Math.min(F-1,Math.round(mk[j]/H)),lw=j?mk[j]-mk[j-1]:1,rw=j<mk.length-1?mk[j+1]-mk[j]:1;let r=1;
-        if(f[i]){const m=midi(f[i]);let s;
-          if(sh==='r'){let root=48+o.key;if(root>54)root-=12;s=root-m}
-          else if(sh==='o-')s=cor[i]-12;else if(sh==='o+')s=cor[i]+12;
-          else if(sh[0]==='n')s=cor[i]+nearest(tgt[i]+ +sh.slice(1),o.key,o.scale)-tgt[i];/* la nota della scala più vicina a tot semitoni */
-          else if(typeof sh==='string')s=cor[i]+degUp(tgt[i],o.key,o.scale,+sh.slice(1))-tgt[i];
-          else s=cor[i]+sh;
-          r=Math.pow(2,Math.max(-24,Math.min(24,s))/12)}
-        const c0=Math.round(ts);
-        if(fo!==1){const l=lw/fo,q=rw/fo;for(let k=Math.ceil(-l)+1;k<q;k++){const u=mk[j]+k*fo,a=Math.floor(u),e=u-a,b=c0+k;if(a<0||a>=N-1||b<0||b>=N)continue;const w=.5+.5*Math.cos(Math.PI*k/(k<0?l:q));ws[b]+=w;for(let z=0;z<buf.length;z++)buf[z][b]+=(ch[z][a]*(1-e)+ch[z][a+1]*e)*w}}
-        else for(let k=-lw+1;k<rw;k++){const a=mk[j]+k,b=c0+k;if(a<0||a>=N||b<0||b>=N)continue;const w=.5+.5*Math.cos(Math.PI*k/(k<0?lw:rw));ws[b]+=w;for(let z=0;z<buf.length;z++)buf[z][b]+=ch[z][a]*w}
-        ts+=Math.max(8,rw/r);
-      }
-      for(let i=0;i<N;i++){const d=gain/Math.max(.7,ws[i]),L=buf[0][i]*d,R=(buf[1]||buf[0])[i]*d;if(st){out[0][i]+=L*(pan>0?1-pan:1);out[1][i]+=R*(pan<0?1+pan:1)}else out[0][i]+=L}
-    }
+    const st=ch.length>1||voices.length>1,out=st?[new Float32Array(N),new Float32Array(N)]:[new Float32Array(N)],X=Math.round(.004*sr);
+    /* quanto è "nota" ogni campione: fuori dalle note passa la voce originale */
+    const wet=new Float32Array(N);for(const[A,B]of seg)for(let i=Math.max(0,A-X);i<=Math.min(N-1,B+X);i++){const u=Math.min(1,(i-A+X)/(2*X),(B+X-i)/(2*X));wet[i]=Math.max(wet[i],u*u*(3-2*u))}
+    for(const[sh,gain,pan,fo=1]of voices){/* fo<1: il grano si allunga e con lui scendono le formanti, la voce sembra più grande */
+      const buf=ch.map(()=>new Float32Array(N)),ws=new Float32Array(N);
+      const put=(t,a,l,r)=>{const b0=Math.max(0,Math.ceil(t-l)),b1=Math.min(N-1,Math.floor(t+r));for(let b=b0;b<=b1;b++){const k=b-t,w=.5+.5*Math.cos(Math.PI*k/(k<0?l:r)),u=a+k*fo,i=Math.floor(u),e=u-i;if(i<1||i>=N-2)continue;ws[b]+=w;for(let z=0;z<buf.length;z++){const q=ch[z],p0=q[i-1],p1=q[i],p2=q[i+1],p3=q[i+2];buf[z][b]+=w*(p1+.5*e*(p2-p0+e*(2*p0-5*p1+4*p2-p3+e*(3*(p1-p2)+p3-p0))))}}};
+      let j=0;for(const[A,B]of seg){while(j<mk.length-1&&mk[j]<A)j++;let ts=mk[j];/* si riparte allineati alla voce vera */const a0=j;let a1=j;while(a1<mk.length-1&&mk[a1+1]<=B)a1++;
+        if(ts===undefined||ts>B)continue;{let q=ts;const P=mp[j];while(q>A-X){q-=P;put(q,q,P/fo,P/fo)}}
+        for(;ts<B+X+sr/60;){while(j<a1&&Math.abs(mk[j+1]-ts)<=Math.abs(mk[j]-ts))j++;const P=mp[j],M=at(m,ts),C=at(cor,ts),G=tgt[Math.max(0,Math.min(F-1,Math.round(mk[j]/H)))];let s;
+          if(sh==='r'){let root=48+o.key;if(root>54)root-=12;s=root-M}else if(sh==='o-')s=C-12;else if(sh==='o+')s=C+12;else if(sh[0]==='n')s=C+nearest(G+ +sh.slice(1),o.key,o.scale)-G;/* la nota della scala più vicina a tot semitoni */
+          else if(typeof sh==='string')s=C+degUp(G,o.key,o.scale,+sh.slice(1))-G;else s=C+sh;
+          const over=ts>mk[a1]+P*.6?ts-mk[a1]:0;put(ts,mk[j]+over,P/fo,P/fo);if(Math.abs(s)<.01&&j<a1){ts+=mk[j+1]-mk[j];continue}/* niente da correggere: resta agganciata all'originale */const f1=at(f,ts)||sr/P;ts+=Math.max(8,sr/(f1*Math.pow(2,Math.max(-24,Math.min(24,s))/12)))}}
+      if(fo!==1)for(let t=0;t<N;t+=2*H){const i=Math.round(t);if(wet[i]<1)put(t,t,2*H,2*H)}
+      for(let i=0;i<N;i++){const k=wet[i],d=1/Math.max(.35,ws[i]),dr=x[i],y=z=>fo!==1?buf[z][i]*d:k?buf[z][i]*d*k+ch[z][i]*(1-k):ch[z][i],L=y(0)*gain,Q=buf[1]?y(1)*gain:L;if(st){out[0][i]+=L*(pan>0?1-pan:1);out[1][i]+=Q*(pan<0?1+pan:1)}else out[0][i]+=L}}
     return out;
   }
   /* divide la voce in note: base dell'editor di intonazione */
@@ -322,7 +344,7 @@ function dspLib(){
     for(let p=0;p+n<=N;p+=h){const ar=new Float32Array(n),ai=new Float32Array(n);let e=0;for(let i=0;i<n;i++){ar[i]=x[p+i]*w[i];ai[i]=y[p+i]*w[i];e+=ai[i]*ai[i]}if(e/n<1e-7)continue;fft(ar,ai);c++;
       for(let k=a0;k<a1;k++){const m=n-k,xr=(ar[k]+ar[m])/2,xi=(ai[k]-ai[m])/2,yr=(ai[k]+ai[m])/2,yi=(ar[m]-ar[k])/2,r=xr*yr+xi*yi,i=xi*yr-xr*yi,g=1/(Math.hypot(r,i)+1e-20);cr[k]+=r*g;ci[k]+=i*g}}
     if(c<3)return{s:0,q:0};for(let k=0;k<n;k++)ci[k]=-ci[k];fft(cr,ci);const lo=-Math.round(.03*sr),hi=Math.round(.3*sr),v=d=>cr[(d+n)%n];let b=lo,t=0;for(let d=lo;d<hi;d++){if(v(d)>v(b))b=d;t+=v(d)**2}return{s:b/sr,q:v(b)/Math.sqrt(t/(hi-lo)+1e-20)}}
-  return{SC,leak,key,fft,yin,notes,lufs,pitchTrack,autopitch,stretch,render,denoise,split,bpm,midi,nearest,degUp};
+  return{SC,leak,key,fft,yin,notes,lufs,pitchTrack,autopitch,stretch,render,denoise,split,bpm,midi,nearest,degUp,track,goal};
 }
 const DSP=dspLib();
 /* Intonazione in diretta per la cuffia: stesse regole di autopitch, ma campione per campione.
@@ -333,24 +355,29 @@ function tuneProc(D){
   registerProcessor('ps-tune',class extends AudioWorkletProcessor{
     constructor(o){super();this.x=new Float32Array(N);this.n=0;this.H=Math.round(sampleRate*.005);this.L=Math.round(sampleRate*.008);
       this.ds=Math.max(1,Math.round(sampleRate/22050));this.s=sampleRate/this.ds;this.lo=Math.ceil(this.s/70);this.W=Math.round(this.s*.012);this.y=new Float32Array(this.W+this.lo+4);this.d=new Float32Array(this.lo+4);
-      this.f=0;this.c=0;this.last=0;this.tgt=0;this.m=0;this.mk=[{t:0,p:this.H,v:0}];this.set(o.processorOptions);this.port.onmessage=e=>{if(e.data==='x')this.x0=1;else this.set(e.data)}}
+      this.wb=new Float32Array(128);this.wk=1-Math.exp(-1/(sampleRate*.0025));this.f=0;this.c=0;this.last=0;this.tgt=0;this.m=0;this.mk=[{t:0,p:this.H,v:0}];this.set(o.processorOptions);this.port.onmessage=e=>{if(e.data==='x')this.x0=1;else this.set(e.data)}}
     set(o){if(!this.o||o.mode!==this.o.mode)this.vs=(V[o.mode]||V.classic).map(([sh,g,pan,fo=1])=>({sh,g,fo,pl:pan>0?1-pan:1,pr:pan<0?1+pan:1,ts:Math.max(0,this.n-this.L)+this.H,q:[]}));this.o=o}
     pitch(){const y=this.y,L=y.length,ds=this.ds,b=this.n-L*ds;if(b<0)return;for(let i=0;i<L;i++){let v=0;for(let k=0;k<ds;k++)v+=this.x[(b+i*ds+k)&M];y[i]=v/ds}
       const f=D.yin(y,0,this.W,this.s,Math.floor(this.s/1000),this.lo,this.d),o=this.o;this.f=f;if(!f){this.last=0;this.c=0;return}
-      const m=this.m=D.midi(f);let t=D.nearest(m,o.key,o.scale);if(this.last&&Math.abs(this.last-m)<Math.abs(t-m)+.3)t=this.last;this.last=this.tgt=t;
+      const m=this.m=D.midi(f);let t=D.nearest(m,o.key,o.scale);if(this.last&&t!==this.last){if(Math.abs(this.last-m)<Math.abs(t-m)+.24)t=this.last;else if(this.new!==t||!this.wn--){if(this.new!==t){this.new=t;this.wn=1;t=this.last}}else t=this.last}else this.new=0;this.last=this.tgt=t;
       this.c+=((t-m)*o.amt-this.c)*(o.speed<=1?1:1-Math.exp(-5/o.speed))}
-    mark(){for(;;){const l=this.mk[this.mk.length-1],v=this.f>0,p=v?sampleRate/this.f:this.H,r=v?Math.floor(p*.2):0;let q=Math.round(l.t+p);if(q+r>=this.n)return;
-      if(v){let b=-9,bi=q;for(let k=q-r;k<=q+r;k++){const z=this.x[k&M];if(z>b){b=z;bi=k}}q=bi}this.mk.push({t:q,p,v,m:this.m,c:this.c,g:this.tgt});if(this.mk.length>64)this.mk.shift()}}
+    /* il periodo dopo si cerca per somiglianza con quello appena passato, con precisione sotto il campione */
+    mark(){for(;;){const l=this.mk[this.mk.length-1],v=this.f>0,p=v?sampleRate/this.f:this.H,r=v?Math.max(3,Math.ceil(p*(l.v?.12:.5))):0,q0=Math.round(l.t+p),A=Math.round(p*.7),Z=Math.round(p*.15);let q=l.t+p;if(q0+r+1+(v&&l.v?Z:0)>=this.n)return;
+      if(v&&l.v){const c0=Math.round(l.t),sc=q=>{let s=0,a=1e-12,b=1e-12;for(let k=-A;k<=Z;k+=2){const u=this.x[c0+k&M],w=this.x[q+k&M];s+=u*w;a+=u*u;b+=w*w}return s/Math.sqrt(a*b)};let bs=-9,bq=q0;for(let k=q0-r;k<=q0+r;k++){const z=sc(k)-.15*((k-q0)/r)**2;if(z>bs){bs=z;bq=k}}const a=sc(bq-1),b=sc(bq),e=sc(bq+1),z=a-2*b+e;q=Math.max(l.t+p*.6,bq+(z<0?Math.max(-.5,Math.min(.5,(a-e)/(2*z))):0)+l.t-c0)}
+      else if(v){let b=-9,bi=q0;for(let k=q0-r;k<=q0+r;k++){const z=Math.abs(this.x[k&M]);if(z>b){b=z;bi=k}}q=Math.max(l.t+p*.4,bi)}
+      this.mk.push({t:q,p,v,m:this.m,c:this.c,g:this.tgt});if(this.mk.length>64)this.mk.shift()}}
     ratio(k,sh){if(!k.v)return 1;const o=this.o;let s;if(sh==='r'){let r=48+o.key;if(r>54)r-=12;s=r-k.m}else if(sh==='o-')s=k.c-12;else if(sh==='o+')s=k.c+12;else if(sh[0]==='n')s=k.c+D.nearest(k.g+ +sh.slice(1),o.key,o.scale)-k.g;else if(typeof sh==='string')s=k.c+D.degUp(k.g,o.key,o.scale,+sh.slice(1))-k.g;else s=k.c+sh;return Math.pow(2,Math.max(-24,Math.min(24,s))/12)}
     process(I,O){if(this.x0)return false;const a=I[0],l=O[0][0],r=O[0][1]||l,n=l.length;
       for(let i=0;i<n;i++){this.x[this.n&M]=a.length?(a[1]?(a[0][i]+a[1][i])/2:a[0][i]):0;this.n++;if(this.n%this.H===0)this.pitch()}
       this.mark();const o0=this.n-n-this.L;
+      /* consonanti e respiri passano così come sono */
+      for(let i=0,z=this.mk.length-1;i<n;i++){const o=o0+i;if(!i)while(z&&this.mk[z].t>o)z--;while(z<this.mk.length-1&&this.mk[z+1].t<=o)z++;this.we=(this.we||0)+((this.mk[z].v?1:0)-(this.we||0))*this.wk;this.wb[i]=this.we}
       for(const v of this.vs)for(let i=0;i<n;i++){const o=o0+i;
         for(;;){/* il grano nuovo parte dal segno più vicino già ascoltato per intero */
           let k=this.mk[0];for(let z=this.mk.length-1;z>=0;z--){const c=this.mk[z];if(c.t<=v.ts+this.L-n){k=c;if(z&&Math.abs(this.mk[z-1].t-v.ts)<Math.abs(c.t-v.ts))k=this.mk[z-1];break}}
           if(o<v.ts-k.p/v.fo)break;v.q.push({s:v.ts,a:k.t,l:Math.max(1,Math.min(k.p/v.fo,v.ts-o+1)),r:k.p/v.fo});v.ts=Math.max(o,v.ts)+Math.max(8,k.p/this.ratio(k,v.sh))}
-        let y=0,w=0;for(let z=v.q.length-1;z>=0;z--){const g=v.q[z],k=o-g.s;if(k>=g.r){v.q.splice(z,1);continue}if(k<=-g.l)continue;const h=.5+.5*Math.cos(Math.PI*k/(k<0?g.l:g.r)),p=g.a+k*v.fo,b=Math.floor(p),e=p-b;w+=h;y+=h*(this.x[b&M]*(1-e)+this.x[(b+1)&M]*e)}
-        y*=v.g/Math.max(.7,w);l[i]+=y*v.pl;if(r!==l)r[i]+=y*v.pr}
+        let y=0,w=0;for(let z=v.q.length-1;z>=0;z--){const g=v.q[z],k=o-g.s;if(k>=g.r){v.q.splice(z,1);continue}if(k<=-g.l)continue;const h=.5+.5*Math.cos(Math.PI*k/(k<0?g.l:g.r)),p=g.a+k*v.fo,b=Math.floor(p),e=p-b,p0=this.x[b-1&M],p1=this.x[b&M],p2=this.x[b+1&M],p3=this.x[b+2&M];w+=h;y+=h*(p1+.5*e*(p2-p0+e*(2*p0-5*p1+4*p2-p3+e*(3*(p1-p2)+p3-p0))))}
+        y/=Math.max(.5,w);if(v.fo===1)y=y*this.wb[i]+this.x[o&M]*(1-this.wb[i]);y*=v.g;l[i]+=y*v.pl;if(r!==l)r[i]+=y*v.pr}
       return true}})}
 let tuneU;const tuneUrl=()=>tuneU||=URL.createObjectURL(new Blob(['('+tuneProc+')(('+dspLib+')())'],{type:'text/javascript'}));
 let wkT,wk,wid=0;const wq=new Map();
@@ -1870,7 +1897,7 @@ const A={
   autof(k){UI.auto=true;UI.ak[sel.t]=k;renderBar();renderHeads();draw();toast('Disegna la curva sulla traccia')},
   nron(id){const t=trk(id);t.nr.on=!t.nr.on;commit();t.clips.forEach(c=>derive(t,c));renderDock();draw();if(t.nr.on&&t.clips.length)toast('Tolgo il rumore da tutta la traccia. L\'originale resta: puoi spegnerlo quando vuoi.')},
   atbox(){UI.at=!UI.at;renderDock();if(UI.at){$('#atb')?.scrollIntoView({block:'nearest'});atSee()}},
-  atadd(id){const t=trk(id);t.ap.on=true;commit();t.clips.forEach(c=>derive(t,c));renderAll();toast('Autotune aggiunto a '+t.name+'.')},
+  atadd(id){const t=trk(id);/* mai regolato: si parte dall'effetto deciso, quello che ci si aspetta */if(t.ap.mode==='classic'&&t.ap.speed===30&&t.ap.amt===100)t.ap.mode='hard';t.ap.on=true;commit();t.clips.forEach(c=>derive(t,c));renderAll();toast('Autotune aggiunto a '+t.name+'.')},
   atdel(id){const t=trk(id);t.ap.on=false;if(S.mtune){S.mtune=false;saveS()}commit();monitor();renderAll();draw()},
   atm(id,k){const t=trk(id);t.ap.mode=k;commit();t.clips.forEach(c=>derive(t,c));renderDock();draw();atSee()},
   apon(id){const t=trk(id);t.ap.on=!t.ap.on;commit();t.clips.forEach(c=>derive(t,c));renderDock();draw()},
